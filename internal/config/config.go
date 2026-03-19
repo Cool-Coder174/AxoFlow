@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/axoflow/axoflow/internal/models"
 )
@@ -15,17 +16,41 @@ const (
 )
 
 type Config struct {
-	Version        string        `json:"version"`
-	DefaultAdapter string        `json:"default_adapter"`
-	Policy         models.Policy `json:"policy"`
-	ScanOnInit     bool          `json:"scan_on_init"`
+	Version         string           `json:"version"`
+	DefaultAdapter  string           `json:"default_adapter"`
+	Policy          models.Policy    `json:"policy"`
+	ScanOnInit      bool             `json:"scan_on_init"`
+	LLM             LLMConfig        `json:"llm"`
+	Workspaces      []WorkspaceEntry `json:"workspaces,omitempty"`
+	PlannerStrategy string           `json:"planner_strategy,omitempty"`
+	StemmerType     string           `json:"stemmer,omitempty"`
+}
+
+// LLMConfig holds LLM provider settings.
+type LLMConfig struct {
+	Provider string `json:"provider,omitempty"`
+	Model    string `json:"model,omitempty"`
+	Endpoint string `json:"endpoint,omitempty"`
+}
+
+// WorkspaceEntry is a saved workspace path.
+type WorkspaceEntry struct {
+	Path       string    `json:"path"`
+	Name       string    `json:"name"`
+	AddedAt    time.Time `json:"added_at"`
+	LastUsedAt time.Time `json:"last_used_at"`
 }
 
 func DefaultConfig() Config {
 	return Config{
-		Version:        "0.1.0",
+		Version:        "0.2.0",
 		DefaultAdapter: "cursor-cli",
 		ScanOnInit:     true,
+		PlannerStrategy: "deterministic",
+		StemmerType:     "simple",
+		LLM: LLMConfig{
+			Endpoint: "http://localhost:11434",
+		},
 		Policy: models.Policy{
 			RequireApproval:  true,
 			BlockDestructive: true,
@@ -55,7 +80,7 @@ func Load(repoRoot string) (Config, error) {
 		}
 		return Config{}, err
 	}
-	var cfg Config
+	cfg := DefaultConfig()
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return Config{}, err
 	}

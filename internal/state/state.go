@@ -1,7 +1,9 @@
 package state
 
 import (
+	"github.com/axoflow/axoflow/internal/chat"
 	"github.com/axoflow/axoflow/internal/models"
+	"github.com/axoflow/axoflow/internal/repo/semantic"
 )
 
 type AppState struct {
@@ -14,6 +16,13 @@ type AppState struct {
 	CurrentRun  *models.Run
 	Events      []models.Event
 
+	// Semantic analysis
+	SymbolGraph *semantic.SymbolGraph
+
+	// Chat state
+	ChatMessages []chat.ChatMessage
+
+	// Selection indices
 	SelectedModule int
 	SelectedPlan   int
 	SelectedRun    int

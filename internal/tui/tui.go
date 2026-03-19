@@ -8,12 +8,14 @@ import (
 
 	"github.com/axoflow/axoflow/internal/adapters"
 	"github.com/axoflow/axoflow/internal/app"
+	"github.com/axoflow/axoflow/internal/chat"
+	"github.com/axoflow/axoflow/internal/llm"
 	"github.com/axoflow/axoflow/internal/memory"
 	"github.com/axoflow/axoflow/internal/models"
 	"github.com/axoflow/axoflow/internal/planner"
 	"github.com/axoflow/axoflow/internal/repo"
-	"github.com/axoflow/axoflow/internal/repo/graph"
 	"github.com/axoflow/axoflow/internal/repo/domains"
+	"github.com/axoflow/axoflow/internal/repo/graph"
 	"github.com/axoflow/axoflow/internal/repo/introspect"
 	"github.com/axoflow/axoflow/internal/repo/synthesis"
 	"github.com/axoflow/axoflow/internal/runs"
@@ -25,38 +27,43 @@ import (
 type viewID int
 
 const (
-	viewHome viewID = iota
+	viewChat viewID = iota
 	viewOverview
 	viewModules
 	viewMemory
 	viewPlans
 	viewRuns
 	viewAdapters
+	viewSettings
 	viewHelp
 	viewCount
 )
 
 var viewNames = map[viewID]string{
-	viewHome:     "Home",
+	viewChat:     "Chat",
 	viewOverview: "Overview",
 	viewModules:  "Modules",
 	viewMemory:   "Memory",
 	viewPlans:    "Plans",
 	viewRuns:     "Runs",
 	viewAdapters: "Adapters",
+	viewSettings: "Settings",
 	viewHelp:     "Help",
 }
 
 var viewKeys = map[viewID]string{
-	viewHome:     "h",
+	viewChat:     "c",
 	viewOverview: "o",
 	viewModules:  "m",
 	viewMemory:   "y",
 	viewPlans:    "p",
 	viewRuns:     "r",
-	viewAdapters: "a",
+	viewAdapters: "d",
+	viewSettings: ";",
 	viewHelp:     "?",
 }
+
+// --- Messages ---
 
 type scanDoneMsg struct {
 	profile models.RepoProfile
@@ -72,7 +79,19 @@ type loadDataMsg struct {
 	plans []models.Plan
 	runs  []models.Run
 }
+type llmResponseMsg struct {
+	content string
+	err     error
+}
+type llmStreamStartMsg struct {
+	ch <-chan llm.StreamChunk
+}
+type llmStreamChunkMsg struct {
+	chunk llm.StreamChunk
+}
 type tickMsg struct{}
+
+// --- Model ---
 
 type Model struct {
 	app         *app.App
@@ -85,9 +104,27 @@ type Model struct {
 	planning    bool
 	running     bool
 	statusMsg   string
-	inputMode   bool
-	inputBuffer string
 	scrollY     int
+
+	// Mode system
+	mode InputMode
+
+	// Chat state
+	chatEngine    *chat.Engine
+	chatInput     string
+	chatStreaming  bool
+	chatStreamBuf string
+	chatCancel    context.CancelFunc
+	streamCh      <-chan llm.StreamChunk
+
+	// Workspace picker
+	wsInput         string
+	wsInputError    string
+	wsCompletions   []string
+	wsCompletionIdx int
+
+	// Plan goal input
+	planGoalInput string
 }
 
 type adapterStatus struct {
@@ -99,10 +136,16 @@ type adapterStatus struct {
 }
 
 func initialModel(a *app.App) Model {
+	chatEng := chat.New(a.LLMRegistry)
+	chatEng.AddWelcome(a.RepoRoot)
+	chatEng.SetContext(nil, nil, nil, a.RepoRoot)
+
 	m := Model{
 		app:         a,
 		state:       state.New(),
-		currentView: viewHome,
+		currentView: viewChat,
+		mode:        NavigationMode,
+		chatEngine:  chatEng,
 	}
 	m.refreshAdapters()
 	return m
@@ -151,13 +194,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.state.SetProfile(msg.profile)
 		m.state.SetGraph(msg.graph)
 		m.state.SetMemory(msg.memory)
-		m.statusMsg = fmt.Sprintf("Scan complete — %d modules, %d notes", len(msg.graph.Modules), len(msg.memory.Notes))
+		m.chatEngine.SetContext(m.state.Profile, m.state.Graph, m.state.Memory, m.app.WorkspaceMgr.ActivePath())
+		notice := fmt.Sprintf("Scan complete — %d modules, %d notes", len(msg.graph.Modules), len(msg.memory.Notes))
+		m.chatEngine.AddSystemNotice(notice)
+		m.statusMsg = notice
 		return m, nil
 
 	case planDoneMsg:
 		m.planning = false
 		m.state.SetCurrentPlan(msg.plan)
 		m.state.Plans = append([]models.Plan{msg.plan}, m.state.Plans...)
+		m.chatEngine.AddSystemNotice(fmt.Sprintf("Plan created: %s (%d steps)", msg.plan.Goal, len(msg.plan.Steps)))
 		m.statusMsg = "Plan hatched"
 		return m, nil
 
@@ -166,12 +213,50 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.state.SetCurrentRun(msg.run)
 		m.state.CurrentPlan = &msg.plan
 		m.state.Runs = append([]models.Run{msg.run}, m.state.Runs...)
+		m.chatEngine.AddSystemNotice(fmt.Sprintf("Run %s — %s", msg.run.ID[:8], msg.run.Status))
 		m.statusMsg = fmt.Sprintf("Run %s — %s", msg.run.ID[:8], msg.run.Status)
 		return m, nil
 
 	case loadDataMsg:
 		m.state.Plans = msg.plans
 		m.state.Runs = msg.runs
+		return m, nil
+
+	case llmResponseMsg:
+		m.chatStreaming = false
+		m.chatStreamBuf = ""
+		m.streamCh = nil
+		if msg.err != nil {
+			m.chatEngine.AddAssistantMessage("Error: " + msg.err.Error())
+		} else {
+			m.chatEngine.AddAssistantMessage(msg.content)
+		}
+		return m, nil
+
+	case llmStreamStartMsg:
+		m.streamCh = msg.ch
+		return m, waitForStreamChunk(msg.ch)
+
+	case llmStreamChunkMsg:
+		if msg.chunk.Error != nil {
+			m.chatStreaming = false
+			m.chatEngine.AddAssistantMessage(m.chatStreamBuf + "\n[stream error: " + msg.chunk.Error.Error() + "]")
+			m.chatStreamBuf = ""
+			m.streamCh = nil
+			return m, nil
+		}
+		m.chatStreamBuf += msg.chunk.Content
+		if msg.chunk.Done {
+			m.chatStreaming = false
+			m.chatEngine.AddAssistantMessage(m.chatStreamBuf)
+			m.chatStreamBuf = ""
+			m.streamCh = nil
+			return m, nil
+		}
+		// Chain: read next chunk
+		if m.streamCh != nil {
+			return m, waitForStreamChunk(m.streamCh)
+		}
 		return m, nil
 
 	case tickMsg:
@@ -181,14 +266,37 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	if m.inputMode {
-		return m.handleInputKey(msg)
-	}
+// --- Key Handling ---
 
+func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch m.mode {
+	case ChatInputMode:
+		return m.handleChatInputKey(msg)
+	case WorkspacePickerMode:
+		return m.handleWorkspaceKey(msg)
+	case PlanGoalMode:
+		return m.handlePlanGoalKey(msg)
+	default:
+		return m.handleNavigationKey(msg)
+	}
+}
+
+func (m Model) handleNavigationKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "q", "ctrl+c":
 		return m, tea.Quit
+
+	case "/", "i":
+		m.mode = ChatInputMode
+		m.currentView = viewChat
+		return m, nil
+
+	case "a":
+		m.mode = WorkspacePickerMode
+		m.wsInput = ""
+		m.wsInputError = ""
+		m.statusMsg = "Enter workspace path…"
+		return m, nil
 
 	case "tab":
 		m.currentView = (m.currentView + 1) % viewCount
@@ -200,8 +308,13 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.scrollY = 0
 		return m, nil
 
+	case "c":
+		m.currentView = viewChat
+		m.scrollY = 0
+		return m, nil
+
 	case "h":
-		m.currentView = viewHome
+		m.currentView = viewChat
 		m.scrollY = 0
 		return m, nil
 
@@ -230,9 +343,14 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.scrollY = 0
 		return m, nil
 
-	case "a":
+	case "d":
 		m.currentView = viewAdapters
 		m.refreshAdapters()
+		m.scrollY = 0
+		return m, nil
+
+	case ";":
+		m.currentView = viewSettings
 		m.scrollY = 0
 		return m, nil
 
@@ -249,8 +367,8 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 
 	case "n":
-		m.inputMode = true
-		m.inputBuffer = ""
+		m.mode = PlanGoalMode
+		m.planGoalInput = ""
 		m.statusMsg = "Enter goal for new plan…"
 		return m, nil
 
@@ -272,55 +390,155 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 
 	case "up", "k":
-		switch m.currentView {
-		case viewModules:
-			if m.state.SelectedModule > 0 {
-				m.state.SelectedModule--
-			}
-		case viewPlans:
-			if m.state.SelectedPlan > 0 {
-				m.state.SelectedPlan--
-			}
-		case viewRuns:
-			if m.state.SelectedRun > 0 {
-				m.state.SelectedRun--
-			}
-		default:
-			if m.scrollY > 0 {
-				m.scrollY--
-			}
-		}
+		m.handleListNav(-1)
 		return m, nil
 
 	case "down", "j":
-		switch m.currentView {
-		case viewModules:
-			if m.state.Graph != nil && m.state.SelectedModule < len(m.state.Graph.Modules)-1 {
-				m.state.SelectedModule++
-			}
-		case viewPlans:
-			if m.state.SelectedPlan < len(m.state.Plans)-1 {
-				m.state.SelectedPlan++
-			}
-		case viewRuns:
-			if m.state.SelectedRun < len(m.state.Runs)-1 {
-				m.state.SelectedRun++
-			}
-		default:
-			m.scrollY++
-		}
+		m.handleListNav(1)
 		return m, nil
 	}
-
 	return m, nil
 }
 
-func (m Model) handleInputKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m *Model) handleListNav(delta int) {
+	switch m.currentView {
+	case viewModules:
+		m.state.SelectedModule += delta
+		if m.state.SelectedModule < 0 {
+			m.state.SelectedModule = 0
+		}
+		if m.state.Graph != nil && m.state.SelectedModule >= len(m.state.Graph.Modules) {
+			m.state.SelectedModule = len(m.state.Graph.Modules) - 1
+		}
+	case viewPlans:
+		m.state.SelectedPlan += delta
+		if m.state.SelectedPlan < 0 {
+			m.state.SelectedPlan = 0
+		}
+		if m.state.SelectedPlan >= len(m.state.Plans) {
+			m.state.SelectedPlan = len(m.state.Plans) - 1
+		}
+	case viewRuns:
+		m.state.SelectedRun += delta
+		if m.state.SelectedRun < 0 {
+			m.state.SelectedRun = 0
+		}
+		if m.state.SelectedRun >= len(m.state.Runs) {
+			m.state.SelectedRun = len(m.state.Runs) - 1
+		}
+	default:
+		m.scrollY += delta
+		if m.scrollY < 0 {
+			m.scrollY = 0
+		}
+	}
+}
+
+func (m Model) handleChatInputKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "enter":
-		goal := m.inputBuffer
-		m.inputMode = false
-		m.inputBuffer = ""
+		text := strings.TrimSpace(m.chatInput)
+		m.chatInput = ""
+		if text == "" {
+			return m, nil
+		}
+		return m.processChatMessage(text)
+
+	case "ctrl+j":
+		m.chatInput += "\n"
+		return m, nil
+
+	case "esc":
+		m.mode = NavigationMode
+		m.chatInput = ""
+		m.statusMsg = ""
+		return m, nil
+
+	case "backspace":
+		if len(m.chatInput) > 0 {
+			m.chatInput = m.chatInput[:len(m.chatInput)-1]
+		}
+		return m, nil
+
+	default:
+		k := msg.String()
+		if len(k) == 1 || k == " " {
+			m.chatInput += k
+		}
+		return m, nil
+	}
+}
+
+func (m Model) handleWorkspaceKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "enter":
+		path := strings.TrimSpace(m.wsInput)
+		if path == "" {
+			m.mode = NavigationMode
+			m.statusMsg = ""
+			return m, nil
+		}
+		if err := m.app.WorkspaceMgr.AddAndSelect(path); err != nil {
+			m.wsInputError = err.Error()
+			return m, nil
+		}
+		m.app.RepoRoot = m.app.WorkspaceMgr.ActivePath()
+		m.mode = NavigationMode
+		m.wsInput = ""
+		m.wsInputError = ""
+		m.wsCompletions = nil
+		m.statusMsg = fmt.Sprintf("Workspace: %s", m.app.WorkspaceMgr.ActivePath())
+		_ = m.app.SaveConfig()
+		m.scanning = true
+		return m, doScan(m.app)
+
+	case "tab":
+		completions := computePathCompletions(m.wsInput)
+		if len(completions) > 0 {
+			if len(m.wsCompletions) == 0 || !strSliceEqual(m.wsCompletions, completions) {
+				m.wsCompletions = completions
+				m.wsCompletionIdx = 0
+			} else {
+				m.wsCompletionIdx = (m.wsCompletionIdx + 1) % len(m.wsCompletions)
+			}
+			m.wsInput = m.wsCompletions[m.wsCompletionIdx]
+			m.wsInputError = ""
+		}
+		return m, nil
+
+	case "esc":
+		m.mode = NavigationMode
+		m.wsInput = ""
+		m.wsInputError = ""
+		m.wsCompletions = nil
+		m.statusMsg = ""
+		return m, nil
+
+	case "backspace":
+		if len(m.wsInput) > 0 {
+			m.wsInput = m.wsInput[:len(m.wsInput)-1]
+		}
+		m.wsInputError = ""
+		m.wsCompletions = nil
+		return m, nil
+
+	default:
+		k := msg.String()
+		if len(k) == 1 || k == " " {
+			m.wsInput += k
+			m.wsInputError = ""
+			m.wsCompletions = nil
+		}
+		return m, nil
+	}
+}
+
+func (m Model) handlePlanGoalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "enter":
+		goal := strings.TrimSpace(m.planGoalInput)
+		m.planGoalInput = ""
+		m.mode = NavigationMode
 		if goal != "" {
 			m.planning = true
 			m.statusMsg = "Hatching plan…"
@@ -330,24 +548,167 @@ func (m Model) handleInputKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "esc":
-		m.inputMode = false
-		m.inputBuffer = ""
+		m.mode = NavigationMode
+		m.planGoalInput = ""
 		m.statusMsg = ""
 		return m, nil
 
 	case "backspace":
-		if len(m.inputBuffer) > 0 {
-			m.inputBuffer = m.inputBuffer[:len(m.inputBuffer)-1]
+		if len(m.planGoalInput) > 0 {
+			m.planGoalInput = m.planGoalInput[:len(m.planGoalInput)-1]
 		}
 		return m, nil
 
 	default:
-		if len(msg.String()) == 1 || msg.String() == " " {
-			m.inputBuffer += msg.String()
+		k := msg.String()
+		if len(k) == 1 || k == " " {
+			m.planGoalInput += k
 		}
 		return m, nil
 	}
 }
+
+// processChatMessage handles a submitted chat message.
+func (m Model) processChatMessage(text string) (Model, tea.Cmd) {
+	ctx := context.Background()
+	_, action, needsLLM := m.chatEngine.ProcessMessage(ctx, text)
+
+	if action != nil {
+		return m.executeChatAction(action)
+	}
+
+	if needsLLM {
+		m.chatStreaming = true
+		m.chatStreamBuf = ""
+		return m, startLLMStream(m.app.LLMRegistry, m.chatEngine.BuildLLMRequest())
+	}
+
+	return m, nil
+}
+
+func (m Model) executeChatAction(action *chat.Action) (Model, tea.Cmd) {
+	switch action.Kind {
+	case chat.ActionScan:
+		if !m.scanning {
+			m.scanning = true
+			m.chatEngine.AddSystemNotice("Starting workspace scan…")
+			return m, doScan(m.app)
+		}
+		m.chatEngine.AddAssistantMessage("Scan already in progress.")
+
+	case chat.ActionPlan:
+		goal := ""
+		if action.Payload != nil {
+			goal = action.Payload["goal"]
+		}
+		if goal != "" && !m.planning {
+			m.planning = true
+			m.chatEngine.AddSystemNotice(fmt.Sprintf("Creating plan for: %s", goal))
+			return m, doPlan(m.app, goal, m.state)
+		}
+		m.chatEngine.AddAssistantMessage("Please provide a goal for the plan.")
+
+	case chat.ActionRun:
+		if m.state.CurrentPlan != nil && !m.running {
+			m.running = true
+			m.chatEngine.AddSystemNotice("Executing current plan…")
+			return m, doRun(m.app, *m.state.CurrentPlan)
+		}
+		m.chatEngine.AddAssistantMessage("No plan to run. Create one first with 'plan <goal>'.")
+
+	case chat.ActionShowModules:
+		m.currentView = viewModules
+		m.chatEngine.AddSystemNotice("Switched to Modules view.")
+
+	case chat.ActionShowOverview:
+		m.currentView = viewOverview
+		m.chatEngine.AddSystemNotice("Switched to Overview.")
+
+	case chat.ActionShowMemory:
+		m.currentView = viewMemory
+		m.chatEngine.AddSystemNotice("Switched to Memory view.")
+
+	case chat.ActionShowArchitecture:
+		if m.state.Memory != nil && m.state.Memory.ArchitectureSummary != "" {
+			m.chatEngine.AddAssistantMessage(m.state.Memory.ArchitectureSummary)
+		} else {
+			m.chatEngine.AddAssistantMessage("No architecture data yet. Run 'scan' first.")
+		}
+
+	case chat.ActionShowAdapters:
+		m.refreshAdapters()
+		m.currentView = viewAdapters
+		m.chatEngine.AddSystemNotice("Switched to Adapters view.")
+
+	case chat.ActionShowRelations:
+		if m.state.Graph != nil && len(m.state.Graph.Edges) > 0 {
+			var rel strings.Builder
+			rel.WriteString("Module relationships:\n")
+			for _, e := range m.state.Graph.Edges {
+				tag := ""
+				if e.IsLocal {
+					tag = " (local)"
+				}
+				rel.WriteString(fmt.Sprintf("  %s → %s%s\n", e.From, e.To, tag))
+			}
+			m.chatEngine.AddAssistantMessage(rel.String())
+		} else {
+			m.chatEngine.AddAssistantMessage("No dependency edges found. Run 'scan' first.")
+		}
+
+	case chat.ActionSwitchWorkspace:
+		if action.Payload != nil {
+			if path, ok := action.Payload["path"]; ok {
+				if err := m.app.WorkspaceMgr.SelectByPath(path); err != nil {
+					m.chatEngine.AddAssistantMessage("Workspace not found: " + path + ". Use 'a' to add it first.")
+				} else {
+					m.app.RepoRoot = m.app.WorkspaceMgr.ActivePath()
+					m.chatEngine.AddSystemNotice("Switched to workspace: " + m.app.WorkspaceMgr.ActivePath())
+					_ = m.app.SaveConfig()
+					m.scanning = true
+					return m, doScan(m.app)
+				}
+			}
+		}
+
+	case chat.ActionAddWorkspace:
+		m.mode = WorkspacePickerMode
+		m.wsInput = ""
+		if action.Payload != nil {
+			if path, ok := action.Payload["path"]; ok {
+				m.wsInput = path
+			}
+		}
+
+	case chat.ActionSetProvider:
+		if action.Payload != nil {
+			if provider, ok := action.Payload["provider"]; ok {
+				if err := m.app.LLMRegistry.SetActive(provider, ""); err != nil {
+					m.chatEngine.AddAssistantMessage("Provider not available: " + provider)
+				} else {
+					p, mdl := m.app.LLMRegistry.Active()
+					m.chatEngine.AddSystemNotice(fmt.Sprintf("Provider: %s, Model: %s", p.DisplayName(), mdl))
+					_ = m.app.SaveConfig()
+				}
+			}
+		}
+
+	case chat.ActionShowHelp:
+		m.currentView = viewHelp
+		m.chatEngine.AddSystemNotice("Showing help.")
+
+	case chat.ActionRefreshGraph:
+		if !m.scanning {
+			m.scanning = true
+			m.chatEngine.AddSystemNotice("Refreshing module graph…")
+			return m, doScan(m.app)
+		}
+	}
+
+	return m, nil
+}
+
+// --- View ---
 
 func (m Model) View() string {
 	if m.width == 0 {
@@ -355,15 +716,15 @@ func (m Model) View() string {
 	}
 
 	w := m.width
-	if w > 140 {
-		w = 140
+	if w > 160 {
+		w = 160
 	}
 
 	var sections []string
-	sections = append(sections, m.renderHeader(w))
+	sections = append(sections, m.renderTopBar(w))
 	sections = append(sections, m.renderTabs(w))
 	sections = append(sections, m.renderCurrentView(w))
-	sections = append(sections, m.renderFooter(w))
+	sections = append(sections, m.renderBottomBar(w))
 
 	return lipgloss.Place(
 		m.width, m.height,
@@ -372,35 +733,23 @@ func (m Model) View() string {
 	)
 }
 
-func (m Model) renderHeader(w int) string {
-	logo := `   ><(((º>  A x o F l o w  ─  coding agent orchestration`
-	return titleStyle.Width(w).Render(logo)
-}
-
-func (m Model) renderTabs(w int) string {
-	var tabs []string
-	for v := viewID(0); v < viewCount; v++ {
-		name := viewNames[v]
-		key := viewKeys[v]
-		if v == m.currentView {
-			tabs = append(tabs, tabActiveStyle.Render(fmt.Sprintf(" %s(%s) ", name, key)))
-		} else {
-			tabs = append(tabs, tabInactiveStyle.Render(fmt.Sprintf(" %s(%s) ", name, key)))
-		}
-	}
-	return "  " + strings.Join(tabs, dimStyle.Render("│"))
-}
-
 func (m Model) renderCurrentView(w int) string {
-	contentHeight := m.height - 8
+	contentHeight := m.height - 6
 	if contentHeight < 10 {
 		contentHeight = 10
 	}
 
+	// Workspace picker overlay
+	if m.mode == WorkspacePickerMode {
+		return lipgloss.NewStyle().MaxHeight(contentHeight).Width(w).Render(
+			m.renderWorkspacePickerOverlay(w),
+		)
+	}
+
 	var content string
 	switch m.currentView {
-	case viewHome:
-		content = m.renderHomeView(w)
+	case viewChat:
+		content = m.renderChatView(w)
 	case viewOverview:
 		content = m.renderOverviewView(w)
 	case viewModules:
@@ -413,6 +762,8 @@ func (m Model) renderCurrentView(w int) string {
 		content = m.renderRunsView(w)
 	case viewAdapters:
 		content = m.renderAdaptersView(w)
+	case viewSettings:
+		content = m.renderSettingsView(w)
 	case viewHelp:
 		content = m.renderHelpView(w)
 	}
@@ -421,87 +772,6 @@ func (m Model) renderCurrentView(w int) string {
 		MaxHeight(contentHeight).
 		Width(w).
 		Render(content)
-}
-
-// --- Home View ---
-
-func (m Model) renderHomeView(w int) string {
-	half := (w - 4) / 2
-	if half < 30 {
-		half = w - 2
-	}
-
-	left := m.renderWorkspaceCard(half)
-	right := m.renderStatusCard(half)
-
-	if half >= w-2 {
-		return lipgloss.JoinVertical(lipgloss.Left, left, right)
-	}
-	top := lipgloss.JoinHorizontal(lipgloss.Top, left, "  ", right)
-
-	bottom := ""
-	if m.inputMode {
-		inputLine := lipgloss.NewStyle().Foreground(cyan).Render(m.inputBuffer + "█")
-		bottom = panelStyle.Width(w-2).Render(
-			labelStyle.Render("⟡ New Plan Goal") + "\n  " + inputLine,
-		)
-	} else if m.state.CurrentPlan != nil {
-		p := m.state.CurrentPlan
-		planCard := labelStyle.Render("⟡ Latest Plan") + "\n"
-		planCard += valueStyle.Render(fmt.Sprintf("  %s", p.Goal)) + "\n"
-		planCard += dimStyle.Render(fmt.Sprintf("  %s · %d steps · %s", p.ID[:8], len(p.Steps), p.Status))
-		bottom = panelStyle.Width(w-2).Render(planCard)
-	}
-
-	if bottom != "" {
-		return lipgloss.JoinVertical(lipgloss.Left, top, bottom)
-	}
-	return top
-}
-
-func (m Model) renderWorkspaceCard(w int) string {
-	title := labelStyle.Render("⟡ Workspace Current")
-	var content strings.Builder
-	content.WriteString(title + "\n")
-
-	if m.state.Profile != nil {
-		p := m.state.Profile
-		content.WriteString(valueStyle.Render(fmt.Sprintf("  %s", p.Name)) + "\n")
-		content.WriteString(dimStyle.Render(fmt.Sprintf("  %s", p.Path)) + "\n")
-		if p.IsGit {
-			content.WriteString(statusOK.Render("  git ✓") + "\n")
-		}
-		if len(p.Languages) > 0 {
-			content.WriteString(dimStyle.Render(fmt.Sprintf("  %s", strings.Join(p.Languages, " · "))) + "\n")
-		}
-		content.WriteString(dimStyle.Render(fmt.Sprintf("  %d modules · %d notes · %d plans · %d runs",
-			m.state.ModuleCount(), m.state.NoteCount(), m.state.PlanCount(), m.state.RunCount())) + "\n")
-	} else if m.scanning {
-		content.WriteString(dimStyle.Render("  scanning…") + "\n")
-	} else {
-		content.WriteString(dimStyle.Render("  no scan yet — press 's'") + "\n")
-	}
-
-	return panelStyle.Width(w).Render(content.String())
-}
-
-func (m Model) renderStatusCard(w int) string {
-	title := labelStyle.Render("⟡ Adapter Pond")
-	var content strings.Builder
-	content.WriteString(title + "\n")
-
-	for _, a := range m.adapterInfo {
-		status := statusErr.Render("○")
-		if a.found {
-			status = statusOK.Render("●")
-		}
-		content.WriteString(fmt.Sprintf("  %s %s\n", status, valueStyle.Render(a.display)))
-	}
-	if len(m.adapterInfo) == 0 {
-		content.WriteString(dimStyle.Render("  no adapters") + "\n")
-	}
-
-	return panelStyle.Width(w).Render(content.String())
 }
 
 // --- Overview View ---
@@ -578,7 +848,6 @@ func (m Model) renderModulesView(w int) string {
 		if i == m.state.SelectedModule {
 			prefix = selectedStyle.Render("▸ ")
 		}
-
 		icon := "◆"
 		if mod.IsWorkspace {
 			icon = "◈"
@@ -594,17 +863,8 @@ func (m Model) renderModulesView(w int) string {
 			if mod.Version != "" {
 				c.WriteString(dimStyle.Render(fmt.Sprintf("    version: %s", mod.Version)) + "\n")
 			}
-			if mod.BuildCmd != "" {
-				c.WriteString(dimStyle.Render(fmt.Sprintf("    build: %s", mod.BuildCmd)) + "\n")
-			}
-			if mod.TestCmd != "" {
-				c.WriteString(dimStyle.Render(fmt.Sprintf("    test: %s", mod.TestCmd)) + "\n")
-			}
 			if len(mod.Tags) > 0 {
 				c.WriteString(dimStyle.Render(fmt.Sprintf("    tags: %s", strings.Join(mod.Tags, ", "))) + "\n")
-			}
-			if len(mod.Dependents) > 0 {
-				c.WriteString(dimStyle.Render(fmt.Sprintf("    dependents: %s", strings.Join(mod.Dependents, ", "))) + "\n")
 			}
 			c.WriteString("\n")
 		}
@@ -660,13 +920,6 @@ func (m Model) renderMemoryView(w int) string {
 		c.WriteString(fmt.Sprintf("    %s: %d\n", tagStyle.Render(string(kind)), count))
 	}
 
-	if len(mem.KnownCommands) > 0 {
-		c.WriteString("\n" + sectionTitle.Render("  Known Commands") + "\n")
-		for _, cmd := range mem.KnownCommands {
-			c.WriteString(dimStyle.Render("    • "+cmd) + "\n")
-		}
-	}
-
 	shown := 0
 	maxShow := 15
 	c.WriteString("\n" + sectionTitle.Render("  Recent Notes") + "\n")
@@ -690,8 +943,8 @@ func (m Model) renderPlansView(w int) string {
 	var c strings.Builder
 	c.WriteString(title + "\n\n")
 
-	if m.inputMode {
-		inputLine := lipgloss.NewStyle().Foreground(cyan).Render(m.inputBuffer + "█")
+	if m.mode == PlanGoalMode {
+		inputLine := lipgloss.NewStyle().Foreground(cyan).Render(m.planGoalInput + "█")
 		c.WriteString(sectionTitle.Render("  New Plan Goal") + "\n")
 		c.WriteString("  " + inputLine + "\n\n")
 	}
@@ -840,13 +1093,31 @@ func (m Model) renderAdaptersView(w int) string {
 			caps[i] = string(cap)
 		}
 		c.WriteString(dimStyle.Render(fmt.Sprintf("    capabilities: %s", strings.Join(caps, ", "))) + "\n")
-
 		if a.health.Detail != "" {
 			c.WriteString(dimStyle.Render(fmt.Sprintf("    detail: %s", a.health.Detail)) + "\n")
 		}
 		if a.health.Version != "" {
 			c.WriteString(dimStyle.Render(fmt.Sprintf("    version: %s", a.health.Version)) + "\n")
 		}
+		c.WriteString("\n")
+	}
+
+	// LLM Providers section
+	c.WriteString(sectionTitle.Render("  LLM Providers") + "\n\n")
+	for _, p := range m.app.LLMRegistry.All() {
+		icon := statusErr.Render("○")
+		statusText := statusErr.Render("no key")
+		if p.Available() {
+			icon = statusOK.Render("●")
+			statusText = statusOK.Render("ready")
+		}
+		activeTag := ""
+		if p.Name() == m.app.LLMRegistry.ActiveName() {
+			activeTag = selectedStyle.Render(" ◀ active")
+		}
+
+		c.WriteString(fmt.Sprintf("  %s %s  %s%s\n", icon, valueStyle.Render(p.DisplayName()), statusText, activeTag))
+		c.WriteString(dimStyle.Render(fmt.Sprintf("    models: %s", strings.Join(p.Models(), ", "))) + "\n")
 		c.WriteString("\n")
 	}
 
@@ -860,70 +1131,67 @@ func (m Model) renderHelpView(w int) string {
 	var c strings.Builder
 	c.WriteString(labelStyle.Render("⟡ AxoFlow Controls") + "\n\n")
 
-	c.WriteString(sectionTitle.Render("  Navigation") + "\n")
 	helpLine := func(key, desc string) string {
 		return fmt.Sprintf("    %s  %s\n", keyStyle.Render(fmt.Sprintf("%-12s", key)), dimStyle.Render(desc))
 	}
-	c.WriteString(helpLine("h", "Home"))
+
+	c.WriteString(sectionTitle.Render("  Navigation (NAV mode)") + "\n")
+	c.WriteString(helpLine("c / h", "Chat (home)"))
+	c.WriteString(helpLine("/  or  i", "Focus chat input"))
 	c.WriteString(helpLine("o", "Repo overview"))
 	c.WriteString(helpLine("m", "Modules / packages"))
 	c.WriteString(helpLine("y", "Memory pool"))
 	c.WriteString(helpLine("p", "Plans"))
 	c.WriteString(helpLine("r", "Runs"))
-	c.WriteString(helpLine("a", "Adapters"))
+	c.WriteString(helpLine("d", "Adapters / providers"))
+	c.WriteString(helpLine(";", "Settings / config"))
 	c.WriteString(helpLine("?", "Help"))
 	c.WriteString(helpLine("tab", "Next view"))
 	c.WriteString(helpLine("shift+tab", "Previous view"))
 	c.WriteString("\n")
 
-	c.WriteString(sectionTitle.Render("  Actions") + "\n")
+	c.WriteString(sectionTitle.Render("  Actions (NAV mode)") + "\n")
+	c.WriteString(helpLine("a", "Add workspace path (with tab completion)"))
 	c.WriteString(helpLine("s", "Scan workspace"))
 	c.WriteString(helpLine("g", "Refresh module graph"))
 	c.WriteString(helpLine("n", "New plan (enter goal)"))
 	c.WriteString(helpLine("x", "Execute current plan"))
-	c.WriteString(helpLine("↑/↓ or j/k", "Navigate lists"))
+	c.WriteString(helpLine("↑/↓ or j/k", "Navigate lists / scroll"))
 	c.WriteString(helpLine("q", "Quit"))
 	c.WriteString("\n")
 
-	c.WriteString(sectionTitle.Render("  Workflow") + "\n")
-	c.WriteString(dimStyle.Render("    1. Scan your workspace (s) to detect modules and build the graph") + "\n")
-	c.WriteString(dimStyle.Render("    2. Review modules (m) and memory (y) to understand the codebase") + "\n")
-	c.WriteString(dimStyle.Render("    3. Create a plan (n) with a natural language goal") + "\n")
-	c.WriteString(dimStyle.Render("    4. Review the plan in Plans (p) — check targets and risks") + "\n")
-	c.WriteString(dimStyle.Render("    5. Execute (x) to run via the selected adapter") + "\n")
-	c.WriteString(dimStyle.Render("    6. Check run history (r) and memory (y) for results") + "\n")
+	c.WriteString(sectionTitle.Render("  Chat Input Mode") + "\n")
+	c.WriteString(helpLine("enter", "Send message"))
+	c.WriteString(helpLine("ctrl+j", "Insert newline (multiline input)"))
+	c.WriteString(helpLine("esc", "Back to NAV mode"))
+	c.WriteString("\n")
+
+	c.WriteString(sectionTitle.Render("  Workspace Picker") + "\n")
+	c.WriteString(helpLine("tab", "Autocomplete directory path"))
+	c.WriteString(helpLine("enter", "Confirm and add workspace"))
+	c.WriteString(helpLine("esc", "Cancel"))
+	c.WriteString("\n")
+
+	c.WriteString(sectionTitle.Render("  Chat Commands") + "\n")
+	c.WriteString(dimStyle.Render("    scan                 — scan workspace") + "\n")
+	c.WriteString(dimStyle.Render("    plan <goal>          — create a plan") + "\n")
+	c.WriteString(dimStyle.Render("    show modules         — view modules") + "\n")
+	c.WriteString(dimStyle.Render("    show architecture    — architecture summary") + "\n")
+	c.WriteString(dimStyle.Render("    show relationships   — dependency edges") + "\n")
+	c.WriteString(dimStyle.Render("    use ollama           — switch LLM provider") + "\n")
+	c.WriteString(dimStyle.Render("    switch workspace /p  — change workspace") + "\n")
+	c.WriteString(dimStyle.Render("    help                 — show help") + "\n")
+	c.WriteString("\n")
+
+	c.WriteString(sectionTitle.Render("  LLM Providers") + "\n")
+	c.WriteString(dimStyle.Render("    Set env vars to enable cloud providers:") + "\n")
+	c.WriteString(dimStyle.Render("      ANTHROPIC_API_KEY  — Anthropic Claude") + "\n")
+	c.WriteString(dimStyle.Render("      OPENAI_API_KEY     — OpenAI") + "\n")
+	c.WriteString(dimStyle.Render("      GEMINI_API_KEY     — Google Gemini") + "\n")
+	c.WriteString(dimStyle.Render("      GROK_API_KEY       — Grok / xAI") + "\n")
+	c.WriteString(dimStyle.Render("    Ollama auto-detected at localhost:11434") + "\n")
 
 	return style.Render(c.String())
-}
-
-func (m Model) renderFooter(w int) string {
-	var keys []string
-	if m.inputMode {
-		keys = []string{
-			keyStyle.Render("enter") + helpStyle.Render(":submit"),
-			keyStyle.Render("esc") + helpStyle.Render(":cancel"),
-		}
-	} else {
-		keys = []string{
-			keyStyle.Render("q") + helpStyle.Render(":quit"),
-			keyStyle.Render("s") + helpStyle.Render(":scan"),
-			keyStyle.Render("n") + helpStyle.Render(":plan"),
-			keyStyle.Render("x") + helpStyle.Render(":run"),
-			keyStyle.Render("tab") + helpStyle.Render(":nav"),
-			keyStyle.Render("?") + helpStyle.Render(":help"),
-		}
-	}
-
-	bar := "  " + strings.Join(keys, "  ")
-
-	status := ""
-	if m.statusMsg != "" {
-		status = dimStyle.Render("  " + m.statusMsg)
-	}
-
-	viewTag := dimStyle.Render(fmt.Sprintf("  [%s]", viewNames[m.currentView]))
-
-	return footerStyle.Width(w).Render(bar + status + viewTag)
 }
 
 // --- Tea commands ---
@@ -948,7 +1216,6 @@ func doScan(a *app.App) tea.Cmd {
 			_ = structScanner.EnrichModule(a.RepoRoot, &moduleGraph.Modules[i])
 		}
 
-		// AST-backed introspection
 		astIntrospector := introspect.NewASTIntrospector()
 		introspections := make(map[string]*introspect.ModuleIntrospection)
 		for i := range moduleGraph.Modules {
@@ -960,7 +1227,6 @@ func doScan(a *app.App) tea.Cmd {
 			}
 		}
 
-		// Domain extraction
 		moduleSymbols := make(map[string][]string)
 		moduleImports := make(map[string][]string)
 		for path, intro := range introspections {
@@ -984,7 +1250,6 @@ func doScan(a *app.App) tea.Cmd {
 			}
 		}
 
-		// Architecture synthesis
 		synth := synthesis.New()
 		archSummary := synth.Synthesize(moduleGraph, profile, scoredDomains)
 
@@ -1060,6 +1325,56 @@ func doLoadData(a *app.App) tea.Cmd {
 		}
 		return loadDataMsg{plans: plans, runs: runsList}
 	}
+}
+
+// startLLMStream begins an LLM streaming request and returns a message
+// with the channel, enabling per-chunk updates in the TUI.
+func startLLMStream(reg *llm.Registry, req llm.ChatRequest) tea.Cmd {
+	return func() tea.Msg {
+		provider, _ := reg.Active()
+		if provider == nil {
+			return llmResponseMsg{err: fmt.Errorf("no LLM provider active")}
+		}
+
+		ctx := context.Background()
+
+		ch, err := provider.Stream(ctx, req)
+		if err != nil {
+			// Fall back to non-streaming
+			resp, chatErr := provider.Chat(ctx, req)
+			if chatErr != nil {
+				return llmResponseMsg{err: chatErr}
+			}
+			return llmResponseMsg{content: resp.Content}
+		}
+
+		return llmStreamStartMsg{ch: ch}
+	}
+}
+
+// waitForStreamChunk reads the next chunk from a stream channel.
+// In Update, each non-final chunk triggers another waitForStreamChunk,
+// creating a chain that delivers per-character streaming to the view.
+func waitForStreamChunk(ch <-chan llm.StreamChunk) tea.Cmd {
+	return func() tea.Msg {
+		chunk, ok := <-ch
+		if !ok {
+			return llmStreamChunkMsg{chunk: llm.StreamChunk{Done: true}}
+		}
+		return llmStreamChunkMsg{chunk: chunk}
+	}
+}
+
+func strSliceEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func truncate(s string, max int) string {

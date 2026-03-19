@@ -7,6 +7,7 @@ import (
 	"unicode"
 
 	"github.com/axoflow/axoflow/internal/models"
+	"github.com/axoflow/axoflow/internal/repo/introspect"
 )
 
 // ScoredKeyword represents a domain keyword with confidence scoring and provenance.
@@ -21,10 +22,16 @@ type ScoredKeyword struct {
 // Extractor performs multi-signal domain keyword extraction with TF-IDF scoring.
 type Extractor struct {
 	stopwords map[string]bool
+	stemmer   introspect.Stemmer
 }
 
 func NewExtractor() *Extractor {
-	return &Extractor{stopwords: buildStopwords()}
+	return &Extractor{stopwords: buildStopwords(), stemmer: introspect.ActiveStemmer}
+}
+
+// NewExtractorWithStemmer creates an extractor using the given stemmer implementation.
+func NewExtractorWithStemmer(s introspect.Stemmer) *Extractor {
+	return &Extractor{stopwords: buildStopwords(), stemmer: s}
 }
 
 // Extract analyzes all modules and returns scored domain keywords per module.
@@ -220,13 +227,21 @@ func (e *Extractor) tokenize(input string) []string {
 		if len(tok) < 3 || e.stopwords[tok] {
 			continue
 		}
-		tok = simpleStem(tok)
+		tok = e.stem(tok)
 		if len(tok) < 3 || e.stopwords[tok] {
 			continue
 		}
 		tokens = append(tokens, tok)
 	}
 	return tokens
+}
+
+// stem uses the configured stemmer or falls back to simpleStem.
+func (e *Extractor) stem(word string) string {
+	if e.stemmer != nil {
+		return e.stemmer.Stem(word)
+	}
+	return simpleStem(word)
 }
 
 // tokenizeImport extracts meaningful tokens from import paths.
@@ -240,7 +255,7 @@ func (e *Extractor) tokenizeImport(importPath string) []string {
 		for _, tok := range splitCamelCase(p) {
 			tok = strings.ToLower(tok)
 			if len(tok) >= 3 && !e.stopwords[tok] {
-				tokens = append(tokens, simpleStem(tok))
+				tokens = append(tokens, e.stem(tok))
 			}
 		}
 	}

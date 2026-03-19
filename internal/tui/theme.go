@@ -14,6 +14,8 @@ var (
 	red     = lipgloss.Color("#F38BA8")
 	blue    = lipgloss.Color("#89B4FA")
 	teal    = lipgloss.Color("#94E2D5")
+	surface = lipgloss.Color("#313244")
+	overlay = lipgloss.Color("#45475A")
 
 	titleStyle = lipgloss.NewStyle().
 			Bold(true).
@@ -24,7 +26,7 @@ var (
 
 	panelStyle = lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
-			BorderForeground(lipgloss.Color("#45475A")).
+			BorderForeground(overlay).
 			Background(panelBg).
 			Padding(0, 1)
 
@@ -56,7 +58,8 @@ var (
 
 	footerStyle = lipgloss.NewStyle().
 			Foreground(dim).
-			MarginTop(1)
+			Background(darkBg).
+			PaddingLeft(1)
 
 	tabActiveStyle = lipgloss.NewStyle().
 			Foreground(cyan).
@@ -76,4 +79,75 @@ var (
 
 	tagStyle = lipgloss.NewStyle().
 			Foreground(blue)
+
+	// Top bar with app title, provider, workspace, mode
+	topBarStyle = lipgloss.NewStyle().
+			Background(darkBg).
+			Foreground(white).
+			PaddingLeft(0)
+
+	// Mode badge in top bar
+	modeBadgeStyle = lipgloss.NewStyle().
+			Bold(true).
+			Foreground(darkBg).
+			Background(cyan)
+
+	// Sidebar styling
+	sidebarStyle = lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(overlay).
+			Background(panelBg).
+			Padding(0, 0)
+
+	// Chat panel (center)
+	chatPanelStyle = lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(overlay).
+			Background(panelBg)
+
+	// Active chat panel gets highlighted border
+	chatPanelActiveStyle = lipgloss.NewStyle().
+				Border(lipgloss.RoundedBorder()).
+				BorderForeground(cyan).
+				Background(panelBg)
+
+	// Chat message styles
+	userMsgStyle = lipgloss.NewStyle().
+			Bold(true).
+			Foreground(darkBg).
+			Background(cyan).
+			PaddingLeft(1).
+			PaddingRight(1)
+
+	assistantMsgStyle = lipgloss.NewStyle().
+				Bold(true).
+				Foreground(darkBg).
+				Background(accent).
+				PaddingLeft(1).
+				PaddingRight(1)
+
+	systemMsgStyle = lipgloss.NewStyle().
+			Foreground(dim).
+			Italic(true)
+
+	streamIndicator = lipgloss.NewStyle().
+			Foreground(yellow).
+			Bold(true)
+
+	// Chat input styles
+	chatInputActiveStyle = lipgloss.NewStyle().
+				Border(lipgloss.NormalBorder(), true, false, false, false).
+				BorderForeground(cyan).
+				Foreground(white).
+				PaddingLeft(1)
+
+	chatInputIdleStyle = lipgloss.NewStyle().
+				Border(lipgloss.NormalBorder(), true, false, false, false).
+				BorderForeground(overlay).
+				Foreground(dim).
+				PaddingLeft(1)
+
+	chatCursorStyle = lipgloss.NewStyle().
+			Foreground(cyan).
+			Bold(true)
 )
