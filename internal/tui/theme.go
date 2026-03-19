@@ -3,9 +3,7 @@ package tui
 import "github.com/charmbracelet/lipgloss"
 
 var (
-	purple  = lipgloss.Color("#9D4EDD")
 	cyan    = lipgloss.Color("#00D4AA")
-	pink    = lipgloss.Color("#FF6B9D")
 	dim     = lipgloss.Color("#6C6F85")
 	white   = lipgloss.Color("#CDD6F4")
 	darkBg  = lipgloss.Color("#1E1E2E")
@@ -24,22 +22,11 @@ var (
 			PaddingLeft(1).
 			PaddingRight(1)
 
-	headerStyle = lipgloss.NewStyle().
-			Bold(true).
-			Foreground(purple).
-			MarginBottom(1)
-
 	panelStyle = lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
 			BorderForeground(lipgloss.Color("#45475A")).
 			Background(panelBg).
 			Padding(0, 1)
-
-	focusedPanelStyle = lipgloss.NewStyle().
-				Border(lipgloss.RoundedBorder()).
-				BorderForeground(cyan).
-				Background(panelBg).
-				Padding(0, 1)
 
 	labelStyle = lipgloss.NewStyle().
 			Foreground(accent).
@@ -82,9 +69,6 @@ var (
 	selectedStyle = lipgloss.NewStyle().
 			Foreground(cyan).
 			Bold(true)
-
-	listItemStyle = lipgloss.NewStyle().
-			Foreground(white)
 
 	sectionTitle = lipgloss.NewStyle().
 			Foreground(teal).

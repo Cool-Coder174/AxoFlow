@@ -74,7 +74,7 @@ var runCmd = &cobra.Command{
 			return nil
 		}
 
-		memStore.RecordRunResult(plan.Goal, plan.Adapter, run.Status == "done")
+		_ = memStore.RecordRunResult(plan.Goal, plan.Adapter, run.Status == "done")
 
 		fmt.Println()
 		fmt.Printf("  ✓ Run complete: %s\n", run.ID[:8])

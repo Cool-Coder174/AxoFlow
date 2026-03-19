@@ -543,7 +543,7 @@ func (s *Store) ExecutionResultsForRun(runID string) ([]models.AdapterExecutionR
 		r.Success = success == 1
 		r.DryRun = dryRun == 1
 		r.Duration = time.Duration(durationMS) * time.Millisecond
-		json.Unmarshal([]byte(eventsJSON), &r.Events)
+		_ = json.Unmarshal([]byte(eventsJSON), &r.Events)
 		results = append(results, r)
 	}
 	return results, nil
@@ -576,7 +576,7 @@ func (s *Store) ListSkills() ([]models.Skill, error) {
 		if err := rows.Scan(&sk.ID, &sk.Name, &sk.Description, &tagsJSON, &sk.Body, &createdStr); err != nil {
 			return nil, err
 		}
-		json.Unmarshal([]byte(tagsJSON), &sk.Tags)
+		_ = json.Unmarshal([]byte(tagsJSON), &sk.Tags)
 		sk.CreatedAt, _ = time.Parse(time.RFC3339, createdStr)
 		skills = append(skills, sk)
 	}
@@ -598,9 +598,9 @@ func scanPlan(row scanner) (models.Plan, error) {
 	if err != nil {
 		return p, err
 	}
-	json.Unmarshal([]byte(stepsJSON), &p.Steps)
-	json.Unmarshal([]byte(risksJSON), &p.RiskNotes)
-	json.Unmarshal([]byte(targetsJSON), &p.TargetModules)
+	_ = json.Unmarshal([]byte(stepsJSON), &p.Steps)
+	_ = json.Unmarshal([]byte(risksJSON), &p.RiskNotes)
+	_ = json.Unmarshal([]byte(targetsJSON), &p.TargetModules)
 	p.NeedsApproval = needsApproval == 1
 	p.Status = models.PlanStatus(status)
 	p.CreatedAt, _ = time.Parse(time.RFC3339, createdStr)
@@ -658,10 +658,10 @@ func scanRepoProfile(row scanner) (models.RepoProfile, error) {
 	}
 	rp.IsGit = isGit == 1
 	rp.IsMonorepo = isMono == 1
-	json.Unmarshal([]byte(langsJSON), &rp.Languages)
-	json.Unmarshal([]byte(fwJSON), &rp.Frameworks)
-	json.Unmarshal([]byte(ecoJSON), &rp.Ecosystems)
-	json.Unmarshal([]byte(topJSON), &rp.TopFiles)
+	_ = json.Unmarshal([]byte(langsJSON), &rp.Languages)
+	_ = json.Unmarshal([]byte(fwJSON), &rp.Frameworks)
+	_ = json.Unmarshal([]byte(ecoJSON), &rp.Ecosystems)
+	_ = json.Unmarshal([]byte(topJSON), &rp.TopFiles)
 	rp.ScannedAt, _ = time.Parse(time.RFC3339, scannedStr)
 	return rp, nil
 }
@@ -679,10 +679,10 @@ func scanModuleRow(rows *sql.Rows) (models.ModuleNode, error) {
 	}
 	m.Ecosystem = models.Ecosystem(eco)
 	m.IsWorkspace = isWS == 1
-	json.Unmarshal([]byte(depsJSON), &m.Dependencies)
-	json.Unmarshal([]byte(deptsJSON), &m.Dependents)
-	json.Unmarshal([]byte(tagsJSON), &m.Tags)
-	json.Unmarshal([]byte(dkJSON), &m.DomainKeywords)
+	_ = json.Unmarshal([]byte(depsJSON), &m.Dependencies)
+	_ = json.Unmarshal([]byte(deptsJSON), &m.Dependents)
+	_ = json.Unmarshal([]byte(tagsJSON), &m.Tags)
+	_ = json.Unmarshal([]byte(dkJSON), &m.DomainKeywords)
 	return m, nil
 }
 
@@ -695,7 +695,7 @@ func scanMemoryNoteRow(rows *sql.Rows) (models.MemoryNote, error) {
 		return n, err
 	}
 	n.Kind = models.NoteKind(kind)
-	json.Unmarshal([]byte(tagsJSON), &n.Tags)
+	_ = json.Unmarshal([]byte(tagsJSON), &n.Tags)
 	n.CreatedAt, _ = time.Parse(time.RFC3339, createdStr)
 	n.UpdatedAt, _ = time.Parse(time.RFC3339, updatedStr)
 	return n, nil

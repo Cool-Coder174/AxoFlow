@@ -32,7 +32,7 @@ func (r *Runner) Execute(ctx context.Context, plan *models.Plan) (models.Run, er
 	}
 
 	if r.Store != nil {
-		r.Store.SaveRun(run)
+		_ = r.Store.SaveRun(run)
 		r.logEvent(run.ID, plan.ID, "", models.EventRunStarted, "Run started")
 	}
 
@@ -42,7 +42,7 @@ func (r *Runner) Execute(ctx context.Context, plan *models.Plan) (models.Run, er
 		run.Error = fmt.Sprintf("adapter not found: %s", plan.Adapter)
 		run.EndedAt = time.Now()
 		if r.Store != nil {
-			r.Store.SaveRun(run)
+			_ = r.Store.SaveRun(run)
 			r.logEvent(run.ID, plan.ID, "", models.EventRunFailed, run.Error)
 		}
 		return run, fmt.Errorf("adapter %s: %w", plan.Adapter, err)
@@ -50,7 +50,7 @@ func (r *Runner) Execute(ctx context.Context, plan *models.Plan) (models.Run, er
 
 	plan.Status = models.PlanStatusRunning
 	if r.Store != nil {
-		r.Store.SavePlan(*plan)
+		_ = r.Store.SavePlan(*plan)
 	}
 
 	allSucceeded := true
@@ -70,18 +70,18 @@ func (r *Runner) Execute(ctx context.Context, plan *models.Plan) (models.Run, er
 			workDir = step.TargetPath
 		}
 
-		result, err := adapter.RunPlanStepInDir(ctx, prompt, workDir, r.DryRun)
+		result, stepErr := adapter.RunPlanStepInDir(ctx, prompt, workDir, r.DryRun)
 
 		if r.Store != nil && result.ExecResult != nil {
 			result.ExecResult.StepID = step.ID
-			r.Store.SaveExecutionResult(run.ID, *result.ExecResult)
+			_ = r.Store.SaveExecutionResult(run.ID, *result.ExecResult)
 		}
 
-		if err != nil || !result.Success {
+		if stepErr != nil || !result.Success {
 			step.Status = models.StepStatusFailed
 			errMsg := "step execution failed"
-			if err != nil {
-				errMsg = err.Error()
+			if stepErr != nil {
+				errMsg = stepErr.Error()
 			} else if result.Error != "" {
 				errMsg = result.Error
 			}
@@ -119,8 +119,8 @@ func (r *Runner) Execute(ctx context.Context, plan *models.Plan) (models.Run, er
 	run.EndedAt = time.Now()
 
 	if r.Store != nil {
-		r.Store.SaveRun(run)
-		r.Store.SavePlan(*plan)
+		_ = r.Store.SaveRun(run)
+		_ = r.Store.SavePlan(*plan)
 		if allSucceeded {
 			r.logEvent(run.ID, plan.ID, "", models.EventRunDone, "Run completed successfully")
 		} else {
@@ -135,7 +135,7 @@ func (r *Runner) logEvent(runID, planID, stepID string, kind models.EventKind, m
 	if r.Store == nil {
 		return
 	}
-	r.Store.SaveEvent(models.Event{
+	_ = r.Store.SaveEvent(models.Event{
 		ID:        uuid.New().String(),
 		RunID:     runID,
 		PlanID:    planID,

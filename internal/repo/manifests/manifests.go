@@ -35,7 +35,7 @@ func (s *GoScanner) DetectModules(repoRoot string) ([]models.ModuleNode, []model
 	var modules []models.ModuleNode
 	var edges []models.DependencyEdge
 
-	filepath.Walk(repoRoot, func(path string, info os.FileInfo, err error) error {
+	_ = filepath.Walk(repoRoot, func(path string, info os.FileInfo, err error) error {
 		if err != nil || info.IsDir() {
 			if info != nil && info.IsDir() && shouldSkip(info.Name()) {
 				return filepath.SkipDir
@@ -108,7 +108,7 @@ func (s *RustScanner) DetectModules(repoRoot string) ([]models.ModuleNode, []mod
 	var modules []models.ModuleNode
 	var edges []models.DependencyEdge
 
-	filepath.Walk(repoRoot, func(path string, info os.FileInfo, err error) error {
+	_ = filepath.Walk(repoRoot, func(path string, info os.FileInfo, err error) error {
 		if err != nil || info.IsDir() {
 			if info != nil && info.IsDir() && shouldSkip(info.Name()) {
 				return filepath.SkipDir
@@ -251,7 +251,7 @@ func (s *NodeScanner) DetectModules(repoRoot string) ([]models.ModuleNode, []mod
 	var modules []models.ModuleNode
 	var edges []models.DependencyEdge
 
-	filepath.Walk(repoRoot, func(path string, info os.FileInfo, err error) error {
+	_ = filepath.Walk(repoRoot, func(path string, info os.FileInfo, err error) error {
 		if err != nil || info.IsDir() {
 			if info != nil && info.IsDir() && shouldSkip(info.Name()) {
 				return filepath.SkipDir
@@ -363,7 +363,7 @@ func (s *DartScanner) DetectModules(repoRoot string) ([]models.ModuleNode, []mod
 	var modules []models.ModuleNode
 	var edges []models.DependencyEdge
 
-	filepath.Walk(repoRoot, func(path string, info os.FileInfo, err error) error {
+	_ = filepath.Walk(repoRoot, func(path string, info os.FileInfo, err error) error {
 		if err != nil || info.IsDir() {
 			if info != nil && info.IsDir() && shouldSkip(info.Name()) {
 				return filepath.SkipDir
@@ -470,7 +470,7 @@ func (s *PythonScanner) DetectModules(repoRoot string) ([]models.ModuleNode, []m
 
 	manifestNames := []string{"pyproject.toml", "setup.py", "setup.cfg"}
 
-	filepath.Walk(repoRoot, func(path string, info os.FileInfo, err error) error {
+	_ = filepath.Walk(repoRoot, func(path string, info os.FileInfo, err error) error {
 		if err != nil || info.IsDir() {
 			if info != nil && info.IsDir() && shouldSkip(info.Name()) {
 				return filepath.SkipDir

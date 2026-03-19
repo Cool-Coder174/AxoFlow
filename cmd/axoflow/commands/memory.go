@@ -119,21 +119,21 @@ var memoryRefreshCmd = &cobra.Command{
 
 		enricher := introspect.NewManifestEnricher()
 		for i := range moduleGraph.Modules {
-			enricher.EnrichModule(a.RepoRoot, &moduleGraph.Modules[i])
+			_ = enricher.EnrichModule(a.RepoRoot, &moduleGraph.Modules[i])
 		}
 		structScanner := introspect.NewStructureScanner()
 		for i := range moduleGraph.Modules {
-			structScanner.EnrichModule(a.RepoRoot, &moduleGraph.Modules[i])
+			_ = structScanner.EnrichModule(a.RepoRoot, &moduleGraph.Modules[i])
 		}
 
 		profile.ModuleCount = len(moduleGraph.Modules)
 		profile.Ecosystems = moduleGraph.Ecosystems()
 
-		a.Store.SaveRepoProfile(profile)
-		a.Store.SaveModuleGraph(moduleGraph)
+		_ = a.Store.SaveRepoProfile(profile)
+		_ = a.Store.SaveModuleGraph(moduleGraph)
 
 		memStore := memory.New(a.Store, a.RepoRoot)
-		memStore.Refresh(moduleGraph, profile)
+		_ = memStore.Refresh(moduleGraph, profile)
 
 		mem, _ := memStore.GetSnapshot()
 

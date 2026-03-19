@@ -8,7 +8,9 @@ import (
 
 func TestScanDetectsGitRepo(t *testing.T) {
 	dir := t.TempDir()
-	os.MkdirAll(filepath.Join(dir, ".git"), 0o755)
+	if err := os.MkdirAll(filepath.Join(dir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 
 	profile, err := Scan(dir)
 	if err != nil {
@@ -21,9 +23,9 @@ func TestScanDetectsGitRepo(t *testing.T) {
 
 func TestScanDetectsGoProject(t *testing.T) {
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module test"), 0o644)
-	os.WriteFile(filepath.Join(dir, "go.sum"), []byte(""), 0o644)
-	os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main"), 0o644)
+	writeTestFile(t, filepath.Join(dir, "go.mod"), "module test")
+	writeTestFile(t, filepath.Join(dir, "go.sum"), "")
+	writeTestFile(t, filepath.Join(dir, "main.go"), "package main")
 
 	profile, err := Scan(dir)
 	if err != nil {
@@ -49,9 +51,9 @@ func TestScanDetectsGoProject(t *testing.T) {
 
 func TestScanDetectsNodeProject(t *testing.T) {
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"dependencies":{"react":"18"}}`), 0o644)
-	os.WriteFile(filepath.Join(dir, "package-lock.json"), []byte(""), 0o644)
-	os.WriteFile(filepath.Join(dir, "tsconfig.json"), []byte("{}"), 0o644)
+	writeTestFile(t, filepath.Join(dir, "package.json"), `{"dependencies":{"react":"18"}}`)
+	writeTestFile(t, filepath.Join(dir, "package-lock.json"), "")
+	writeTestFile(t, filepath.Join(dir, "tsconfig.json"), "{}")
 
 	profile, err := Scan(dir)
 	if err != nil {
@@ -75,8 +77,10 @@ func TestScanDetectsNodeProject(t *testing.T) {
 
 func TestScanDetectsMonorepo(t *testing.T) {
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "turbo.json"), []byte("{}"), 0o644)
-	os.MkdirAll(filepath.Join(dir, "packages"), 0o755)
+	writeTestFile(t, filepath.Join(dir, "turbo.json"), "{}")
+	if err := os.MkdirAll(filepath.Join(dir, "packages"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 
 	profile, err := Scan(dir)
 	if err != nil {
@@ -91,7 +95,7 @@ func TestScanDetectsMonorepo(t *testing.T) {
 func TestScanInterestingFiles(t *testing.T) {
 	dir := t.TempDir()
 	for _, f := range []string{"README.md", "Makefile", "Dockerfile", ".gitignore"} {
-		os.WriteFile(filepath.Join(dir, f), []byte(""), 0o644)
+		writeTestFile(t, filepath.Join(dir, f), "")
 	}
 
 	profile, err := Scan(dir)
@@ -117,5 +121,12 @@ func TestStableFingerprint(t *testing.T) {
 	fpWithRemote := stableFingerprint("/test/dir", names, "git@github.com:user/repo.git")
 	if fpWithRemote == fp {
 		t.Error("fingerprint with remote should differ from without")
+	}
+}
+
+func writeTestFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }

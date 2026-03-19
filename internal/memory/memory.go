@@ -25,51 +25,63 @@ func New(dbStore *db.Store, repoPath string) *Store {
 
 // Refresh clears stale scan-generated notes, then re-records from the new graph.
 func (s *Store) Refresh(g models.ModuleGraph, profile models.RepoProfile) error {
-	s.db.ClearMemoryNotesByKind(s.repoPath, models.NoteModule)
-	s.db.ClearMemoryNotesByKind(s.repoPath, models.NoteRelationship)
-	s.db.ClearMemoryNotesByKind(s.repoPath, models.NoteDomain)
+	if err := s.db.ClearMemoryNotesByKind(s.repoPath, models.NoteModule); err != nil {
+		return err
+	}
+	if err := s.db.ClearMemoryNotesByKind(s.repoPath, models.NoteRelationship); err != nil {
+		return err
+	}
+	if err := s.db.ClearMemoryNotesByKind(s.repoPath, models.NoteDomain); err != nil {
+		return err
+	}
 
-	s.RecordModuleScan(g)
-	s.RecordDomainOverlaps(g)
+	if err := s.RecordModuleScan(g); err != nil {
+		return err
+	}
+	if err := s.RecordDomainOverlaps(g); err != nil {
+		return err
+	}
 
 	summary := graph.SummarizeArchitecture(g, nil)
-	s.RecordArchitecture(summary)
-
-	return nil
+	return s.RecordArchitecture(summary)
 }
 
 func (s *Store) RecordModuleScan(g models.ModuleGraph) error {
 	now := time.Now()
 	for _, m := range g.Modules {
 		note := models.MemoryNote{
-			ID:       uuid.New().String(),
-			RepoPath: s.repoPath,
-			Kind:     models.NoteModule,
-			Subject:  m.Name,
-			Body:     buildModuleNoteBody(m),
-			ModuleID: m.ID,
-			Tags:     append([]string{string(m.Ecosystem)}, m.Tags...),
-			Source:   "scan",
+			ID:        uuid.New().String(),
+			RepoPath:  s.repoPath,
+			Kind:      models.NoteModule,
+			Subject:   m.Name,
+			Body:      buildModuleNoteBody(m),
+			ModuleID:  m.ID,
+			Tags:      append([]string{string(m.Ecosystem)}, m.Tags...),
+			Source:    "scan",
 			CreatedAt: now,
 			UpdatedAt: now,
 		}
-		s.db.UpsertMemoryNoteBySubject(note)
+		if err := s.db.UpsertMemoryNoteBySubject(note); err != nil {
+			return err
+		}
 	}
 
 	for _, e := range g.Edges {
 		if e.IsLocal {
 			note := models.MemoryNote{
-				ID:       uuid.New().String(),
-				RepoPath: s.repoPath,
-				Kind:     models.NoteRelationship,
-				Subject:  e.From + " → " + e.To,
-				Body:     "Local dependency: " + e.Kind,
-				Tags:     []string{"edge", e.Kind},
-				Source:   "scan",
+				ID:        uuid.New().String(),
+				RepoPath:  s.repoPath,
+				Kind:      models.NoteRelationship,
+				Subject:   e.From + " → " + e.To,
+				Body:      "Local dependency: " + e.Kind,
+				Tags:      []string{"edge", e.Kind},
+				Source:    "scan",
 				CreatedAt: now,
 				UpdatedAt: now,
 			}
-			s.db.UpsertMemoryNoteBySubject(note)
+			if err := s.db.UpsertMemoryNoteBySubject(note); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -83,13 +95,13 @@ func (s *Store) RecordDomainOverlaps(g models.ModuleGraph) error {
 		modA := g.FindByName(o.ModuleA)
 		modB := g.FindByName(o.ModuleB)
 		note := models.MemoryNote{
-			ID:       uuid.New().String(),
-			RepoPath: s.repoPath,
-			Kind:     models.NoteDomain,
-			Subject:  fmt.Sprintf("%s ↔ %s", o.ModuleA, o.ModuleB),
-			Body:     fmt.Sprintf("Shared domain keywords: %s\nThese modules may have overlapping responsibilities.", strings.Join(o.SharedKW, ", ")),
-			Tags:     append([]string{"overlap"}, o.SharedKW...),
-			Source:   "inference",
+			ID:        uuid.New().String(),
+			RepoPath:  s.repoPath,
+			Kind:      models.NoteDomain,
+			Subject:   fmt.Sprintf("%s ↔ %s", o.ModuleA, o.ModuleB),
+			Body:      fmt.Sprintf("Shared domain keywords: %s\nThese modules may have overlapping responsibilities.", strings.Join(o.SharedKW, ", ")),
+			Tags:      append([]string{"overlap"}, o.SharedKW...),
+			Source:    "inference",
 			CreatedAt: now,
 			UpdatedAt: now,
 		}
@@ -99,7 +111,9 @@ func (s *Store) RecordDomainOverlaps(g models.ModuleGraph) error {
 		if modB != nil {
 			note.RelatedModuleID = modB.ID
 		}
-		s.db.UpsertMemoryNoteBySubject(note)
+		if err := s.db.UpsertMemoryNoteBySubject(note); err != nil {
+			return err
+		}
 	}
 	return nil
 }

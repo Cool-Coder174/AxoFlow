@@ -86,7 +86,6 @@ type Model struct {
 	inputMode   bool
 	inputBuffer string
 	scrollY     int
-	err         error
 }
 
 type adapterStatus struct {
@@ -939,12 +938,12 @@ func doScan(a *app.App) tea.Cmd {
 
 		enricher := introspect.NewManifestEnricher()
 		for i := range moduleGraph.Modules {
-			enricher.EnrichModule(a.RepoRoot, &moduleGraph.Modules[i])
+			_ = enricher.EnrichModule(a.RepoRoot, &moduleGraph.Modules[i])
 		}
 
 		structScanner := introspect.NewStructureScanner()
 		for i := range moduleGraph.Modules {
-			structScanner.EnrichModule(a.RepoRoot, &moduleGraph.Modules[i])
+			_ = structScanner.EnrichModule(a.RepoRoot, &moduleGraph.Modules[i])
 		}
 
 		profile.ModuleCount = len(moduleGraph.Modules)
@@ -952,11 +951,11 @@ func doScan(a *app.App) tea.Cmd {
 
 		var mem models.RepoMemory
 		if a.Store != nil {
-			a.Store.SaveRepoProfile(profile)
-			a.Store.SaveModuleGraph(moduleGraph)
+			_ = a.Store.SaveRepoProfile(profile)
+			_ = a.Store.SaveModuleGraph(moduleGraph)
 
 			memStore := memory.New(a.Store, a.RepoRoot)
-			memStore.Refresh(moduleGraph, profile)
+			_ = memStore.Refresh(moduleGraph, profile)
 			mem, _ = memStore.GetSnapshot()
 		}
 
@@ -986,7 +985,7 @@ func doPlan(a *app.App, goal string, st *state.AppState) tea.Cmd {
 
 		plan := p.CreatePlanWithContext(input)
 		if a.Store != nil {
-			a.Store.SavePlan(plan)
+			_ = a.Store.SavePlan(plan)
 		}
 		return planDoneMsg{plan: plan}
 	}
@@ -995,14 +994,14 @@ func doPlan(a *app.App, goal string, st *state.AppState) tea.Cmd {
 func doRun(a *app.App, plan models.Plan) tea.Cmd {
 	return func() tea.Msg {
 		if a.Store == nil {
-			a.EnsureStore()
+			_ = a.EnsureStore()
 		}
 		runner := runs.New(a.Store, a.Registry)
 		run, _ := runner.Execute(context.Background(), &plan)
 
 		if a.Store != nil {
 			memStore := memory.New(a.Store, a.RepoRoot)
-			memStore.RecordRunResult(plan.Goal, plan.Adapter, run.Status == models.RunStatusDone)
+			_ = memStore.RecordRunResult(plan.Goal, plan.Adapter, run.Status == models.RunStatusDone)
 		}
 
 		return runDoneMsg{run: run, plan: plan}

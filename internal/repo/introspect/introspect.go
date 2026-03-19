@@ -208,7 +208,7 @@ func (s *StructureScanner) EnrichModule(repoRoot string, module *models.ModuleNo
 
 func (s *StructureScanner) enrichGo(absPath string, module *models.ModuleNode) error {
 	var exports []string
-	filepath.Walk(absPath, func(path string, info os.FileInfo, err error) error {
+	_ = filepath.Walk(absPath, func(path string, info os.FileInfo, err error) error {
 		if err != nil || info.IsDir() {
 			return nil
 		}

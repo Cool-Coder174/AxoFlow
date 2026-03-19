@@ -38,12 +38,12 @@ var scanCmd = &cobra.Command{
 
 		enricher := introspect.NewManifestEnricher()
 		for i := range moduleGraph.Modules {
-			enricher.EnrichModule(a.RepoRoot, &moduleGraph.Modules[i])
+			_ = enricher.EnrichModule(a.RepoRoot, &moduleGraph.Modules[i])
 		}
 
 		structScanner := introspect.NewStructureScanner()
 		for i := range moduleGraph.Modules {
-			structScanner.EnrichModule(a.RepoRoot, &moduleGraph.Modules[i])
+			_ = structScanner.EnrichModule(a.RepoRoot, &moduleGraph.Modules[i])
 		}
 
 		profile.ModuleCount = len(moduleGraph.Modules)
@@ -78,7 +78,7 @@ var scanCmd = &cobra.Command{
 			}
 
 			memStore := memory.New(a.Store, a.RepoRoot)
-			memStore.Refresh(moduleGraph, profile)
+			_ = memStore.Refresh(moduleGraph, profile)
 			fmt.Println("  ✓ Memory refreshed with scan results")
 		}
 

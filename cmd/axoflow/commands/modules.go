@@ -29,7 +29,7 @@ var modulesListCmd = &cobra.Command{
 
 		enricher := introspect.NewManifestEnricher()
 		for i := range g.Modules {
-			enricher.EnrichModule(a.RepoRoot, &g.Modules[i])
+			_ = enricher.EnrichModule(a.RepoRoot, &g.Modules[i])
 		}
 
 		fmt.Println()
@@ -71,12 +71,12 @@ var modulesGraphCmd = &cobra.Command{
 
 		enricher := introspect.NewManifestEnricher()
 		for i := range g.Modules {
-			enricher.EnrichModule(a.RepoRoot, &g.Modules[i])
+			_ = enricher.EnrichModule(a.RepoRoot, &g.Modules[i])
 		}
 
 		structScanner := introspect.NewStructureScanner()
 		for i := range g.Modules {
-			structScanner.EnrichModule(a.RepoRoot, &g.Modules[i])
+			_ = structScanner.EnrichModule(a.RepoRoot, &g.Modules[i])
 		}
 
 		fmt.Println()
