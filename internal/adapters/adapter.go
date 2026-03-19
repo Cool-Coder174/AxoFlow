@@ -1,16 +1,20 @@
 package adapters
 
-import "context"
+import (
+	"context"
+
+	"github.com/axoflow/axoflow/internal/models"
+)
 
 type Capability string
 
 const (
-	CapGenerate   Capability = "generate"
-	CapEdit       Capability = "edit"
-	CapChat       Capability = "chat"
-	CapShell      Capability = "shell"
-	CapMultiFile  Capability = "multi_file"
-	CapStreaming   Capability = "streaming"
+	CapGenerate  Capability = "generate"
+	CapEdit      Capability = "edit"
+	CapChat      Capability = "chat"
+	CapShell     Capability = "shell"
+	CapMultiFile Capability = "multi_file"
+	CapStreaming  Capability = "streaming"
 )
 
 type HealthStatus string
@@ -28,9 +32,10 @@ type Health struct {
 }
 
 type StepResult struct {
-	Success bool   `json:"success"`
-	Output  string `json:"output"`
-	Error   string `json:"error,omitempty"`
+	Success  bool                          `json:"success"`
+	Output   string                        `json:"output"`
+	Error    string                        `json:"error,omitempty"`
+	ExecResult *models.AdapterExecutionResult `json:"exec_result,omitempty"`
 }
 
 type Adapter interface {
@@ -41,4 +46,5 @@ type Adapter interface {
 	Capabilities() []Capability
 	BuildPrompt(goal string, context string, step string) string
 	RunPlanStep(ctx context.Context, prompt string) (StepResult, error)
+	RunPlanStepInDir(ctx context.Context, prompt string, workDir string, dryRun bool) (StepResult, error)
 }

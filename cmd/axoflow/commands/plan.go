@@ -4,8 +4,10 @@ import (
 	"fmt"
 
 	"github.com/axoflow/axoflow/internal/app"
+	"github.com/axoflow/axoflow/internal/memory"
 	"github.com/axoflow/axoflow/internal/planner"
 	"github.com/axoflow/axoflow/internal/repo"
+	"github.com/axoflow/axoflow/internal/repo/graph"
 	"github.com/spf13/cobra"
 )
 
@@ -26,8 +28,27 @@ var planCmd = &cobra.Command{
 			return fmt.Errorf("scan: %w", err)
 		}
 
+		builder := graph.NewBuilder(a.RepoRoot)
+		moduleGraph := builder.Build()
+		profile.ModuleCount = len(moduleGraph.Modules)
+
+		input := planner.PlanInput{
+			Goal:          goal,
+			Profile:       profile,
+			Graph:         &moduleGraph,
+			PolicyRequire: a.Config.Policy.RequireApproval,
+		}
+
+		if a.Store != nil {
+			memStore := memory.New(a.Store, a.RepoRoot)
+			mem, err := memStore.GetSnapshot()
+			if err == nil {
+				input.Memory = &mem
+			}
+		}
+
 		p := planner.New(a.Registry)
-		plan := p.CreatePlan(goal, profile, a.Config.Policy.RequireApproval)
+		plan := p.CreatePlanWithContext(input)
 
 		fmt.Println()
 		fmt.Println("  Plan Hatchery")

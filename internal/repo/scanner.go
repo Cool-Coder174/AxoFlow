@@ -77,6 +77,7 @@ func Scan(dir string) (models.RepoProfile, error) {
 
 	if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
 		profile.IsGit = true
+		profile.GitRemote = detectGitRemote(dir)
 	}
 
 	entries, err := os.ReadDir(dir)
@@ -98,7 +99,7 @@ func Scan(dir string) (models.RepoProfile, error) {
 	profile.TestCmd = inferTestCmd(dir, topNames, profile.Languages)
 	profile.LintCmd = inferLintCmd(dir, topNames, profile.Languages)
 	profile.DevCmd = inferDevCmd(dir, topNames)
-	profile.Fingerprint = fingerprint(dir, topNames)
+	profile.Fingerprint = stableFingerprint(dir, topNames, profile.GitRemote)
 
 	return profile, nil
 }
@@ -290,11 +291,48 @@ func inferDevCmd(dir string, topNames []string) string {
 	return ""
 }
 
-func fingerprint(dir string, topNames []string) string {
+func detectGitRemote(dir string) string {
+	configPath := filepath.Join(dir, ".git", "config")
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		return ""
+	}
+	inOrigin := false
+	for _, line := range strings.Split(string(data), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == `[remote "origin"]` {
+			inOrigin = true
+			continue
+		}
+		if inOrigin && strings.HasPrefix(trimmed, "[") {
+			break
+		}
+		if inOrigin && strings.HasPrefix(trimmed, "url = ") {
+			return strings.TrimPrefix(trimmed, "url = ")
+		}
+	}
+	return ""
+}
+
+func stableFingerprint(dir string, topNames []string, gitRemote string) string {
 	h := sha256.New()
-	h.Write([]byte(dir))
+	if gitRemote != "" {
+		h.Write([]byte("remote:" + gitRemote))
+	} else {
+		h.Write([]byte("path:" + dir))
+	}
+	manifests := []string{
+		"go.mod", "Cargo.toml", "package.json", "pubspec.yaml",
+		"pyproject.toml", "setup.py", "Makefile",
+	}
+	sort.Strings(topNames)
 	for _, n := range topNames {
-		h.Write([]byte(n))
+		for _, m := range manifests {
+			if n == m {
+				h.Write([]byte("manifest:" + n))
+				break
+			}
+		}
 	}
 	return fmt.Sprintf("%x", h.Sum(nil))[:16]
 }
@@ -312,6 +350,9 @@ func FormatProfile(p models.RepoProfile) string {
 	b.WriteString(fmt.Sprintf("  Repository:  %s\n", p.Name))
 	b.WriteString(fmt.Sprintf("  Path:        %s\n", p.Path))
 	b.WriteString(fmt.Sprintf("  Git:         %v\n", p.IsGit))
+	if p.GitRemote != "" {
+		b.WriteString(fmt.Sprintf("  Remote:      %s\n", p.GitRemote))
+	}
 	if len(p.Languages) > 0 {
 		b.WriteString(fmt.Sprintf("  Languages:   %s\n", strings.Join(p.Languages, ", ")))
 	}

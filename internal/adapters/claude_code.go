@@ -4,9 +4,17 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+
+	"github.com/axoflow/axoflow/internal/adapters/runner"
 )
 
-type ClaudeCode struct{}
+type ClaudeCode struct {
+	runner *runner.ProcessRunner
+}
+
+func NewClaudeCode() *ClaudeCode {
+	return &ClaudeCode{runner: runner.NewProcessRunner()}
+}
 
 func (c *ClaudeCode) Name() string        { return "claude-code" }
 func (c *ClaudeCode) DisplayName() string { return "Claude Code" }
@@ -21,7 +29,11 @@ func (c *ClaudeCode) Healthcheck(ctx context.Context) Health {
 	if err != nil {
 		return Health{Status: HealthMissing, Detail: "claude not found in PATH"}
 	}
-	return Health{Status: HealthOK, Version: "detected", Detail: fmt.Sprintf("found at %s", path)}
+	version := c.runner.AdapterVersion("claude-code")
+	if version == "" {
+		version = "detected"
+	}
+	return Health{Status: HealthOK, Version: version, Detail: fmt.Sprintf("found at %s", path)}
 }
 
 func (c *ClaudeCode) Capabilities() []Capability {
@@ -33,8 +45,19 @@ func (c *ClaudeCode) BuildPrompt(goal string, repoContext string, step string) s
 }
 
 func (c *ClaudeCode) RunPlanStep(ctx context.Context, prompt string) (StepResult, error) {
+	return c.RunPlanStepInDir(ctx, prompt, "", false)
+}
+
+func (c *ClaudeCode) RunPlanStepInDir(ctx context.Context, prompt string, workDir string, dryRun bool) (StepResult, error) {
+	result := c.runner.Execute(ctx, "claude-code", prompt, runner.InvocationConfig{
+		WorkDir: workDir,
+		DryRun:  dryRun,
+		NoWrite: true,
+	})
 	return StepResult{
-		Success: true,
-		Output:  fmt.Sprintf("[claude-code] Would execute: %s", truncate(prompt, 120)),
+		Success:    result.Success,
+		Output:     result.Stdout,
+		Error:      result.Error,
+		ExecResult: &result,
 	}, nil
 }

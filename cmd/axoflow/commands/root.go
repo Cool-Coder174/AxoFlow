@@ -41,4 +41,8 @@ func init() {
 	rootCmd.AddCommand(replayCmd)
 	rootCmd.AddCommand(skillsCmd)
 	rootCmd.AddCommand(policyCmd)
+	rootCmd.AddCommand(memoryCmd)
+	rootCmd.AddCommand(modulesCmd)
+	rootCmd.AddCommand(plansCmd)
+	rootCmd.AddCommand(runsCmd)
 }

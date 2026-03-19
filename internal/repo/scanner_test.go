@@ -104,10 +104,18 @@ func TestScanInterestingFiles(t *testing.T) {
 	}
 }
 
-func TestFingerprint(t *testing.T) {
+func TestStableFingerprint(t *testing.T) {
 	names := []string{"go.mod", "main.go", "README.md"}
-	fp := fingerprint("/test/dir", names)
+	fp := stableFingerprint("/test/dir", names, "")
 	if len(fp) != 16 {
 		t.Errorf("expected 16-char fingerprint, got %d: %s", len(fp), fp)
+	}
+	fp2 := stableFingerprint("/test/dir", names, "")
+	if fp != fp2 {
+		t.Error("fingerprint should be stable across calls")
+	}
+	fpWithRemote := stableFingerprint("/test/dir", names, "git@github.com:user/repo.git")
+	if fpWithRemote == fp {
+		t.Error("fingerprint with remote should differ from without")
 	}
 }

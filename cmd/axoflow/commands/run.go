@@ -5,11 +5,15 @@ import (
 	"fmt"
 
 	"github.com/axoflow/axoflow/internal/app"
+	"github.com/axoflow/axoflow/internal/memory"
 	"github.com/axoflow/axoflow/internal/planner"
 	"github.com/axoflow/axoflow/internal/repo"
+	"github.com/axoflow/axoflow/internal/repo/graph"
 	"github.com/axoflow/axoflow/internal/runs"
 	"github.com/spf13/cobra"
 )
+
+var dryRunFlag bool
 
 var runCmd = &cobra.Command{
 	Use:   "run [goal]",
@@ -32,8 +36,25 @@ var runCmd = &cobra.Command{
 			return fmt.Errorf("scan: %w", err)
 		}
 
+		builder := graph.NewBuilder(a.RepoRoot)
+		moduleGraph := builder.Build()
+		profile.ModuleCount = len(moduleGraph.Modules)
+
+		input := planner.PlanInput{
+			Goal:          goal,
+			Profile:       profile,
+			Graph:         &moduleGraph,
+			PolicyRequire: a.Config.Policy.RequireApproval,
+		}
+
+		memStore := memory.New(a.Store, a.RepoRoot)
+		mem, err := memStore.GetSnapshot()
+		if err == nil {
+			input.Memory = &mem
+		}
+
 		p := planner.New(a.Registry)
-		plan := p.CreatePlan(goal, profile, a.Config.Policy.RequireApproval)
+		plan := p.CreatePlanWithContext(input)
 
 		fmt.Println()
 		fmt.Println("  Run Stream")
@@ -45,15 +66,22 @@ var runCmd = &cobra.Command{
 		}
 
 		runner := runs.New(a.Store, a.Registry)
+		runner.DryRun = dryRunFlag
+
 		run, err := runner.Execute(context.Background(), &plan)
 		if err != nil {
 			fmt.Printf("\n  ✕ Run failed: %v\n", err)
 			return nil
 		}
 
+		memStore.RecordRunResult(plan.Goal, plan.Adapter, run.Status == "done")
+
 		fmt.Println()
 		fmt.Printf("  ✓ Run complete: %s\n", run.ID[:8])
 		fmt.Printf("  Status: %s\n", run.Status)
+		if run.DryRun {
+			fmt.Println("  Mode: dry-run")
+		}
 		if !run.EndedAt.IsZero() {
 			fmt.Printf("  Duration: %s\n", run.EndedAt.Sub(run.StartedAt).Round(1e6))
 		}
@@ -61,4 +89,8 @@ var runCmd = &cobra.Command{
 
 		return nil
 	},
+}
+
+func init() {
+	runCmd.Flags().BoolVar(&dryRunFlag, "dry-run", false, "Execute in dry-run mode (no writes)")
 }

@@ -14,6 +14,7 @@ import (
 type Runner struct {
 	Store    *db.Store
 	Registry *adapters.Registry
+	DryRun   bool
 }
 
 func New(store *db.Store, registry *adapters.Registry) *Runner {
@@ -26,6 +27,7 @@ func (r *Runner) Execute(ctx context.Context, plan *models.Plan) (models.Run, er
 		PlanID:    plan.ID,
 		Adapter:   plan.Adapter,
 		Status:    models.RunStatusRunning,
+		DryRun:    r.DryRun,
 		StartedAt: time.Now(),
 	}
 
@@ -51,6 +53,7 @@ func (r *Runner) Execute(ctx context.Context, plan *models.Plan) (models.Run, er
 		r.Store.SavePlan(*plan)
 	}
 
+	allSucceeded := true
 	for i := range plan.Steps {
 		step := &plan.Steps[i]
 		step.Status = models.StepStatusRunning
@@ -61,7 +64,18 @@ func (r *Runner) Execute(ctx context.Context, plan *models.Plan) (models.Run, er
 		}
 
 		prompt := adapter.BuildPrompt(plan.Goal, plan.RepoSummary, step.Description)
-		result, err := adapter.RunPlanStep(ctx, prompt)
+
+		workDir := plan.RepoPath
+		if step.TargetPath != "" {
+			workDir = step.TargetPath
+		}
+
+		result, err := adapter.RunPlanStepInDir(ctx, prompt, workDir, r.DryRun)
+
+		if r.Store != nil && result.ExecResult != nil {
+			result.ExecResult.StepID = step.ID
+			r.Store.SaveExecutionResult(run.ID, *result.ExecResult)
+		}
 
 		if err != nil || !result.Success {
 			step.Status = models.StepStatusFailed
@@ -71,6 +85,8 @@ func (r *Runner) Execute(ctx context.Context, plan *models.Plan) (models.Run, er
 			} else if result.Error != "" {
 				errMsg = result.Error
 			}
+
+			allSucceeded = false
 
 			if r.Store != nil {
 				r.logEvent(run.ID, plan.ID, step.ID, models.EventStepFailed, errMsg)
@@ -82,17 +98,34 @@ func (r *Runner) Execute(ctx context.Context, plan *models.Plan) (models.Run, er
 		if r.Store != nil {
 			r.logEvent(run.ID, plan.ID, step.ID, models.EventStepDone,
 				fmt.Sprintf("Completed: %s", step.Title))
+
+			if result.ExecResult != nil {
+				r.logEvent(run.ID, plan.ID, step.ID, models.EventAdapterCall,
+					fmt.Sprintf("Adapter: %s, exit: %d, duration: %s",
+						result.ExecResult.AdapterName,
+						result.ExecResult.ExitCode,
+						result.ExecResult.Duration.Round(time.Millisecond)))
+			}
 		}
 	}
 
-	run.Status = models.RunStatusDone
+	if allSucceeded {
+		run.Status = models.RunStatusDone
+		plan.Status = models.PlanStatusDone
+	} else {
+		run.Status = models.RunStatusFailed
+		plan.Status = models.PlanStatusFailed
+	}
 	run.EndedAt = time.Now()
-	plan.Status = models.PlanStatusDone
 
 	if r.Store != nil {
 		r.Store.SaveRun(run)
 		r.Store.SavePlan(*plan)
-		r.logEvent(run.ID, plan.ID, "", models.EventRunDone, "Run completed")
+		if allSucceeded {
+			r.logEvent(run.ID, plan.ID, "", models.EventRunDone, "Run completed successfully")
+		} else {
+			r.logEvent(run.ID, plan.ID, "", models.EventRunFailed, "Run completed with failures")
+		}
 	}
 
 	return run, nil

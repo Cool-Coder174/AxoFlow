@@ -50,8 +50,8 @@ func (r *Registry) Names() []string {
 
 func DefaultRegistry() *Registry {
 	reg := NewRegistry()
-	reg.Register(&CursorCLI{})
-	reg.Register(&ClaudeCode{})
-	reg.Register(&OpenCode{})
+	reg.Register(NewCursorCLI())
+	reg.Register(NewClaudeCode())
+	reg.Register(NewOpenCode())
 	return reg
 }

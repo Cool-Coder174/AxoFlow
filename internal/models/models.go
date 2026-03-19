@@ -16,21 +16,21 @@ const (
 type RunStatus string
 
 const (
-	RunStatusPending  RunStatus = "pending"
-	RunStatusRunning  RunStatus = "running"
-	RunStatusDone     RunStatus = "done"
-	RunStatusFailed   RunStatus = "failed"
-	RunStatusAborted  RunStatus = "aborted"
+	RunStatusPending RunStatus = "pending"
+	RunStatusRunning RunStatus = "running"
+	RunStatusDone    RunStatus = "done"
+	RunStatusFailed  RunStatus = "failed"
+	RunStatusAborted RunStatus = "aborted"
 )
 
 type StepStatus string
 
 const (
-	StepStatusPending  StepStatus = "pending"
-	StepStatusRunning  StepStatus = "running"
-	StepStatusDone     StepStatus = "done"
-	StepStatusSkipped  StepStatus = "skipped"
-	StepStatusFailed   StepStatus = "failed"
+	StepStatusPending StepStatus = "pending"
+	StepStatusRunning StepStatus = "running"
+	StepStatusDone    StepStatus = "done"
+	StepStatusSkipped StepStatus = "skipped"
+	StepStatusFailed  StepStatus = "failed"
 )
 
 type EventKind string
@@ -46,20 +46,36 @@ const (
 	EventScanDone     EventKind = "scan.done"
 	EventAdapterCall  EventKind = "adapter.call"
 	EventPolicyBlock  EventKind = "policy.block"
+	EventMemoryUpdate EventKind = "memory.update"
+	EventModuleScan   EventKind = "module.scan"
+)
+
+type Ecosystem string
+
+const (
+	EcosystemGo         Ecosystem = "go"
+	EcosystemRust       Ecosystem = "rust"
+	EcosystemNode       Ecosystem = "node"
+	EcosystemTypeScript Ecosystem = "typescript"
+	EcosystemPython     Ecosystem = "python"
+	EcosystemDart       Ecosystem = "dart"
+	EcosystemJava       Ecosystem = "java"
+	EcosystemUnknown    Ecosystem = "unknown"
 )
 
 type Plan struct {
-	ID          string     `json:"id"`
-	Goal        string     `json:"goal"`
-	RepoPath    string     `json:"repo_path"`
-	RepoSummary string     `json:"repo_summary"`
-	Steps       []PlanStep `json:"steps"`
-	Adapter     string     `json:"adapter"`
-	RiskNotes   []string   `json:"risk_notes"`
-	NeedsApproval bool    `json:"needs_approval"`
-	Status      PlanStatus `json:"status"`
-	CreatedAt   time.Time  `json:"created_at"`
-	UpdatedAt   time.Time  `json:"updated_at"`
+	ID            string     `json:"id"`
+	Goal          string     `json:"goal"`
+	RepoPath      string     `json:"repo_path"`
+	RepoSummary   string     `json:"repo_summary"`
+	Steps         []PlanStep `json:"steps"`
+	Adapter       string     `json:"adapter"`
+	RiskNotes     []string   `json:"risk_notes"`
+	TargetModules []string   `json:"target_modules,omitempty"`
+	NeedsApproval bool       `json:"needs_approval"`
+	Status        PlanStatus `json:"status"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
 }
 
 type PlanStep struct {
@@ -69,6 +85,7 @@ type PlanStep struct {
 	Description string     `json:"description"`
 	Adapter     string     `json:"adapter"`
 	Command     string     `json:"command,omitempty"`
+	TargetPath  string     `json:"target_path,omitempty"`
 	Status      StepStatus `json:"status"`
 }
 
@@ -77,6 +94,7 @@ type Run struct {
 	PlanID    string    `json:"plan_id"`
 	Adapter   string    `json:"adapter"`
 	Status    RunStatus `json:"status"`
+	DryRun    bool      `json:"dry_run"`
 	StartedAt time.Time `json:"started_at"`
 	EndedAt   time.Time `json:"ended_at,omitempty"`
 	Error     string    `json:"error,omitempty"`
@@ -94,22 +112,206 @@ type Event struct {
 }
 
 type RepoProfile struct {
-	ID            string    `json:"id"`
-	Path          string    `json:"path"`
-	Name          string    `json:"name"`
-	IsGit         bool      `json:"is_git"`
-	Languages     []string  `json:"languages"`
-	Frameworks    []string  `json:"frameworks"`
-	PackageManager string   `json:"package_manager"`
-	BuildCmd      string    `json:"build_cmd"`
-	TestCmd       string    `json:"test_cmd"`
-	LintCmd       string    `json:"lint_cmd"`
-	DevCmd        string    `json:"dev_cmd"`
-	IsMonorepo    bool      `json:"is_monorepo"`
-	TopFiles      []string  `json:"top_files"`
-	Fingerprint   string    `json:"fingerprint"`
-	ScannedAt     time.Time `json:"scanned_at"`
+	ID             string      `json:"id"`
+	Path           string      `json:"path"`
+	Name           string      `json:"name"`
+	IsGit          bool        `json:"is_git"`
+	GitRemote      string      `json:"git_remote,omitempty"`
+	Languages      []string    `json:"languages"`
+	Frameworks     []string    `json:"frameworks"`
+	Ecosystems     []Ecosystem `json:"ecosystems,omitempty"`
+	PackageManager string      `json:"package_manager"`
+	BuildCmd       string      `json:"build_cmd"`
+	TestCmd        string      `json:"test_cmd"`
+	LintCmd        string      `json:"lint_cmd"`
+	DevCmd         string      `json:"dev_cmd"`
+	IsMonorepo     bool        `json:"is_monorepo"`
+	TopFiles       []string    `json:"top_files"`
+	Fingerprint    string      `json:"fingerprint"`
+	ModuleCount    int         `json:"module_count"`
+	ScannedAt      time.Time   `json:"scanned_at"`
 }
+
+// --- Module Graph ---
+
+type ModuleNode struct {
+	ID             string    `json:"id"`
+	Name           string    `json:"name"`
+	Path           string    `json:"path"`
+	Ecosystem      Ecosystem `json:"ecosystem"`
+	ManifestPath   string    `json:"manifest_path"`
+	Role           string    `json:"role,omitempty"`
+	BuildCmd       string    `json:"build_cmd,omitempty"`
+	TestCmd        string    `json:"test_cmd,omitempty"`
+	LintCmd        string    `json:"lint_cmd,omitempty"`
+	Dependencies   []string  `json:"dependencies,omitempty"`
+	Dependents     []string  `json:"dependents,omitempty"`
+	Tags           []string  `json:"tags,omitempty"`
+	DomainKeywords []string  `json:"domain_keywords,omitempty"`
+	IsWorkspace    bool      `json:"is_workspace"`
+	Version        string    `json:"version,omitempty"`
+	Description    string    `json:"description,omitempty"`
+}
+
+type DependencyEdge struct {
+	From    string `json:"from"`
+	To      string `json:"to"`
+	Kind    string `json:"kind"`
+	IsLocal bool   `json:"is_local"`
+}
+
+type ModuleGraph struct {
+	RepoPath string           `json:"repo_path"`
+	Modules  []ModuleNode     `json:"modules"`
+	Edges    []DependencyEdge `json:"edges"`
+	ScanTime time.Time        `json:"scan_time"`
+}
+
+func (g *ModuleGraph) FindByPath(path string) *ModuleNode {
+	for i := range g.Modules {
+		if g.Modules[i].Path == path {
+			return &g.Modules[i]
+		}
+	}
+	return nil
+}
+
+func (g *ModuleGraph) FindByName(name string) *ModuleNode {
+	for i := range g.Modules {
+		if g.Modules[i].Name == name {
+			return &g.Modules[i]
+		}
+	}
+	return nil
+}
+
+func (g *ModuleGraph) ModulesForEcosystem(eco Ecosystem) []ModuleNode {
+	var out []ModuleNode
+	for _, m := range g.Modules {
+		if m.Ecosystem == eco {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func (g *ModuleGraph) LocalDependenciesOf(moduleID string) []ModuleNode {
+	var out []ModuleNode
+	for _, e := range g.Edges {
+		if e.From == moduleID && e.IsLocal {
+			if m := g.FindByPath(e.To); m != nil {
+				out = append(out, *m)
+			}
+		}
+	}
+	return out
+}
+
+func (g *ModuleGraph) Ecosystems() []Ecosystem {
+	seen := make(map[Ecosystem]bool)
+	for _, m := range g.Modules {
+		seen[m.Ecosystem] = true
+	}
+	var out []Ecosystem
+	for e := range seen {
+		out = append(out, e)
+	}
+	return out
+}
+
+func (g *ModuleGraph) FindByID(id string) *ModuleNode {
+	for i := range g.Modules {
+		if g.Modules[i].ID == id {
+			return &g.Modules[i]
+		}
+	}
+	return nil
+}
+
+func (g *ModuleGraph) RelationshipsOf(modulePath string) (deps []ModuleNode, dependents []ModuleNode, edges []DependencyEdge) {
+	for _, e := range g.Edges {
+		if e.From == modulePath {
+			edges = append(edges, e)
+			if m := g.FindByPath(e.To); m != nil {
+				deps = append(deps, *m)
+			}
+		}
+		if e.To == modulePath {
+			edges = append(edges, e)
+			if m := g.FindByPath(e.From); m != nil {
+				dependents = append(dependents, *m)
+			}
+		}
+	}
+	return
+}
+
+// --- Repo Memory ---
+
+type NoteKind string
+
+const (
+	NoteArchitecture NoteKind = "architecture"
+	NoteModule       NoteKind = "module"
+	NoteRelationship NoteKind = "relationship"
+	NoteCommand      NoteKind = "command"
+	NoteDomain       NoteKind = "domain"
+	NoteRunResult    NoteKind = "run_result"
+)
+
+type MemoryNote struct {
+	ID              string    `json:"id"`
+	RepoPath        string    `json:"repo_path"`
+	Kind            NoteKind  `json:"kind"`
+	Subject         string    `json:"subject"`
+	Body            string    `json:"body"`
+	ModuleID        string    `json:"module_id,omitempty"`
+	RelatedModuleID string    `json:"related_module_id,omitempty"`
+	Tags            []string  `json:"tags,omitempty"`
+	Source          string    `json:"source,omitempty"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
+}
+
+type RepoMemory struct {
+	RepoPath            string       `json:"repo_path"`
+	Fingerprint         string       `json:"fingerprint"`
+	GitRemote           string       `json:"git_remote,omitempty"`
+	SchemaVersion       int          `json:"schema_version"`
+	LastScannedAt       time.Time    `json:"last_scanned_at"`
+	Ecosystems          []Ecosystem  `json:"ecosystems,omitempty"`
+	ModuleNames         []string     `json:"module_names,omitempty"`
+	Notes               []MemoryNote `json:"notes"`
+	KnownCommands       []string     `json:"known_commands"`
+	PriorTargets        []string     `json:"prior_targets"`
+	ArchitectureSummary string       `json:"architecture_summary"`
+}
+
+const MemorySchemaVersion = 2
+
+// --- Adapter Execution ---
+
+type ExecutionEvent struct {
+	Timestamp time.Time `json:"timestamp"`
+	Kind      string    `json:"kind"`
+	Message   string    `json:"message"`
+	Data      string    `json:"data,omitempty"`
+}
+
+type AdapterExecutionResult struct {
+	AdapterName string           `json:"adapter_name"`
+	StepID      string           `json:"step_id"`
+	Success     bool             `json:"success"`
+	ExitCode    int              `json:"exit_code"`
+	Stdout      string           `json:"stdout"`
+	Stderr      string           `json:"stderr"`
+	DryRun      bool             `json:"dry_run"`
+	Duration    time.Duration    `json:"duration"`
+	Events      []ExecutionEvent `json:"events"`
+	Error       string           `json:"error,omitempty"`
+}
+
+// --- Existing ---
 
 type Skill struct {
 	ID          string    `json:"id"`
@@ -128,10 +330,10 @@ type PolicyRule struct {
 }
 
 type Policy struct {
-	RequireApproval   bool       `json:"require_approval"`
-	BlockDestructive  bool       `json:"block_destructive"`
-	LocalOnly         bool       `json:"local_only"`
-	AllowPaths        []string   `json:"allow_paths"`
-	BlockPaths        []string   `json:"block_paths"`
-	Rules             []PolicyRule `json:"rules"`
+	RequireApproval  bool         `json:"require_approval"`
+	BlockDestructive bool         `json:"block_destructive"`
+	LocalOnly        bool         `json:"local_only"`
+	AllowPaths       []string     `json:"allow_paths"`
+	BlockPaths       []string     `json:"block_paths"`
+	Rules            []PolicyRule `json:"rules"`
 }
