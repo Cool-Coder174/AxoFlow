@@ -13,7 +13,9 @@ import (
 	"github.com/axoflow/axoflow/internal/planner"
 	"github.com/axoflow/axoflow/internal/repo"
 	"github.com/axoflow/axoflow/internal/repo/graph"
+	"github.com/axoflow/axoflow/internal/repo/domains"
 	"github.com/axoflow/axoflow/internal/repo/introspect"
+	"github.com/axoflow/axoflow/internal/repo/synthesis"
 	"github.com/axoflow/axoflow/internal/runs"
 	"github.com/axoflow/axoflow/internal/state"
 	tea "github.com/charmbracelet/bubbletea"
@@ -946,6 +948,46 @@ func doScan(a *app.App) tea.Cmd {
 			_ = structScanner.EnrichModule(a.RepoRoot, &moduleGraph.Modules[i])
 		}
 
+		// AST-backed introspection
+		astIntrospector := introspect.NewASTIntrospector()
+		introspections := make(map[string]*introspect.ModuleIntrospection)
+		for i := range moduleGraph.Modules {
+			m := &moduleGraph.Modules[i]
+			intro, _ := astIntrospector.IntrospectModule(a.RepoRoot, m)
+			if intro != nil && intro.FilesAnalyzed > 0 {
+				introspections[m.Path] = intro
+				astIntrospector.EnrichModuleFromResult(m, intro)
+			}
+		}
+
+		// Domain extraction
+		moduleSymbols := make(map[string][]string)
+		moduleImports := make(map[string][]string)
+		for path, intro := range introspections {
+			for _, sym := range intro.ExportedSymbols {
+				moduleSymbols[path] = append(moduleSymbols[path], sym.Name)
+			}
+			moduleImports[path] = intro.AllImports
+		}
+		domainExtractor := domains.NewExtractor()
+		scoredDomains := domainExtractor.Extract(moduleGraph, moduleSymbols, moduleImports)
+		for i := range moduleGraph.Modules {
+			m := &moduleGraph.Modules[i]
+			if kws, ok := scoredDomains[m.Path]; ok {
+				m.DomainKeywords = nil
+				for _, kw := range kws {
+					if len(m.DomainKeywords) >= 15 {
+						break
+					}
+					m.DomainKeywords = append(m.DomainKeywords, kw.Normalized)
+				}
+			}
+		}
+
+		// Architecture synthesis
+		synth := synthesis.New()
+		archSummary := synth.Synthesize(moduleGraph, profile, scoredDomains)
+
 		profile.ModuleCount = len(moduleGraph.Modules)
 		profile.Ecosystems = moduleGraph.Ecosystems()
 
@@ -955,7 +997,7 @@ func doScan(a *app.App) tea.Cmd {
 			_ = a.Store.SaveModuleGraph(moduleGraph)
 
 			memStore := memory.New(a.Store, a.RepoRoot)
-			_ = memStore.Refresh(moduleGraph, profile)
+			_ = memStore.Refresh(moduleGraph, profile, archSummary.Format())
 			mem, _ = memStore.GetSnapshot()
 		}
 

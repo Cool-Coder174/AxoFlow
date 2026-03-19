@@ -24,7 +24,8 @@ func New(dbStore *db.Store, repoPath string) *Store {
 }
 
 // Refresh clears stale scan-generated notes, then re-records from the new graph.
-func (s *Store) Refresh(g models.ModuleGraph, profile models.RepoProfile) error {
+// If archSummary is non-empty, it is used instead of the default template summary.
+func (s *Store) Refresh(g models.ModuleGraph, profile models.RepoProfile, archSummary ...string) error {
 	if err := s.db.ClearMemoryNotesByKind(s.repoPath, models.NoteModule); err != nil {
 		return err
 	}
@@ -42,7 +43,12 @@ func (s *Store) Refresh(g models.ModuleGraph, profile models.RepoProfile) error 
 		return err
 	}
 
-	summary := graph.SummarizeArchitecture(g, nil)
+	summary := ""
+	if len(archSummary) > 0 && archSummary[0] != "" {
+		summary = archSummary[0]
+	} else {
+		summary = graph.SummarizeArchitecture(g, nil)
+	}
 	return s.RecordArchitecture(summary)
 }
 
