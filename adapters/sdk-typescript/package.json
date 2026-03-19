@@ -1,0 +1,19 @@
+{
+  "name": "@axoflow/adapter-sdk",
+  "version": "0.1.0",
+  "description": "TypeScript SDK for building AxoFlow coding agent adapters",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc",
+    "clean": "rm -rf dist"
+  },
+  "keywords": ["axoflow", "adapter", "coding-agent", "orchestration"],
+  "license": "MIT",
+  "dependencies": {
+    "zod": "^3.23.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.4.0"
+  }
+}

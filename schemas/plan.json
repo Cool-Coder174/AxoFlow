@@ -1,0 +1,40 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "AxoFlow Plan",
+  "type": "object",
+  "required": ["id", "goal", "repo_path", "steps", "status"],
+  "properties": {
+    "id": { "type": "string", "format": "uuid" },
+    "goal": { "type": "string" },
+    "repo_path": { "type": "string" },
+    "repo_summary": { "type": "string" },
+    "steps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "order", "title", "status"],
+        "properties": {
+          "id": { "type": "string" },
+          "order": { "type": "integer" },
+          "title": { "type": "string" },
+          "description": { "type": "string" },
+          "adapter": { "type": "string" },
+          "command": { "type": "string" },
+          "status": {
+            "type": "string",
+            "enum": ["pending", "running", "done", "skipped", "failed"]
+          }
+        }
+      }
+    },
+    "adapter": { "type": "string" },
+    "risk_notes": { "type": "array", "items": { "type": "string" } },
+    "needs_approval": { "type": "boolean" },
+    "status": {
+      "type": "string",
+      "enum": ["draft", "ready", "approved", "running", "done", "failed"]
+    },
+    "created_at": { "type": "string", "format": "date-time" },
+    "updated_at": { "type": "string", "format": "date-time" }
+  }
+}

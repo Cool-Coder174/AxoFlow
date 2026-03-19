@@ -1,0 +1,32 @@
+{
+  "version": "0.1.0",
+  "default_adapter": "cursor-cli",
+  "scan_on_init": true,
+  "policy": {
+    "require_approval": true,
+    "block_destructive": true,
+    "local_only": true,
+    "allow_paths": [],
+    "block_paths": [".git", "node_modules", ".env"],
+    "rules": [
+      {
+        "id": "approve-writes",
+        "name": "Require approval before writes",
+        "description": "All file writes require explicit approval",
+        "enforce": true
+      },
+      {
+        "id": "block-destructive",
+        "name": "Block destructive commands",
+        "description": "Prevent rm -rf, git push --force, etc.",
+        "enforce": true
+      },
+      {
+        "id": "local-only",
+        "name": "Local-only mode",
+        "description": "No network calls to external services",
+        "enforce": true
+      }
+    ]
+  }
+}
