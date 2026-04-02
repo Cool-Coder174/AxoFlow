@@ -110,12 +110,13 @@ type Model struct {
 	mode InputMode
 
 	// Chat state
-	chatEngine    *chat.Engine
-	chatInput     string
-	chatStreaming  bool
-	chatStreamBuf string
-	chatCancel    context.CancelFunc
-	streamCh      <-chan llm.StreamChunk
+	chatEngine      *chat.Engine
+	chatInput       string
+	chatStreaming    bool
+	chatStreamBuf   string
+	chatScrollOffset int // lines scrolled up from the bottom (0 = stick to bottom)
+	chatCancel      context.CancelFunc
+	streamCh        <-chan llm.StreamChunk
 
 	// Workspace picker
 	wsInput         string
@@ -198,6 +199,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		notice := fmt.Sprintf("Scan complete — %d modules, %d notes", len(msg.graph.Modules), len(msg.memory.Notes))
 		m.chatEngine.AddSystemNotice(notice)
 		m.statusMsg = notice
+		m.chatScrollOffset = 0
 		return m, nil
 
 	case planDoneMsg:
@@ -206,6 +208,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.state.Plans = append([]models.Plan{msg.plan}, m.state.Plans...)
 		m.chatEngine.AddSystemNotice(fmt.Sprintf("Plan created: %s (%d steps)", msg.plan.Goal, len(msg.plan.Steps)))
 		m.statusMsg = "Plan hatched"
+		m.chatScrollOffset = 0
 		return m, nil
 
 	case runDoneMsg:
@@ -215,6 +218,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.state.Runs = append([]models.Run{msg.run}, m.state.Runs...)
 		m.chatEngine.AddSystemNotice(fmt.Sprintf("Run %s — %s", msg.run.ID[:8], msg.run.Status))
 		m.statusMsg = fmt.Sprintf("Run %s — %s", msg.run.ID[:8], msg.run.Status)
+		m.chatScrollOffset = 0
 		return m, nil
 
 	case loadDataMsg:
@@ -231,6 +235,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.chatEngine.AddAssistantMessage(msg.content)
 		}
+		m.chatScrollOffset = 0
 		return m, nil
 
 	case llmStreamStartMsg:
@@ -243,6 +248,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.chatEngine.AddAssistantMessage(m.chatStreamBuf + "\n[stream error: " + msg.chunk.Error.Error() + "]")
 			m.chatStreamBuf = ""
 			m.streamCh = nil
+			m.chatScrollOffset = 0
 			return m, nil
 		}
 		m.chatStreamBuf += msg.chunk.Content
@@ -251,6 +257,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.chatEngine.AddAssistantMessage(m.chatStreamBuf)
 			m.chatStreamBuf = ""
 			m.streamCh = nil
+			m.chatScrollOffset = 0
 			return m, nil
 		}
 		// Chain: read next chunk
@@ -402,6 +409,14 @@ func (m Model) handleNavigationKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (m *Model) handleListNav(delta int) {
 	switch m.currentView {
+	case viewChat:
+		// delta < 0 → up key → scroll up (increase offset from bottom).
+		// delta > 0 → down key → scroll down (decrease offset, min 0).
+		m.chatScrollOffset -= delta
+		if m.chatScrollOffset < 0 {
+			m.chatScrollOffset = 0
+		}
+		return
 	case viewModules:
 		m.state.SelectedModule += delta
 		if m.state.SelectedModule < 0 {
@@ -442,6 +457,7 @@ func (m Model) handleChatInputKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if text == "" {
 			return m, nil
 		}
+		m.chatScrollOffset = 0
 		return m.processChatMessage(text)
 
 	case "ctrl+j":
@@ -455,14 +471,16 @@ func (m Model) handleChatInputKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "backspace":
-		if len(m.chatInput) > 0 {
-			m.chatInput = m.chatInput[:len(m.chatInput)-1]
+		runes := []rune(m.chatInput)
+		if len(runes) > 0 {
+			m.chatInput = string(runes[:len(runes)-1])
 		}
 		return m, nil
 
 	default:
 		k := msg.String()
-		if len(k) == 1 || k == " " {
+		// Accept printable single characters (handles multi-byte Unicode correctly).
+		if len([]rune(k)) == 1 {
 			m.chatInput += k
 		}
 		return m, nil
@@ -515,8 +533,9 @@ func (m Model) handleWorkspaceKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "backspace":
-		if len(m.wsInput) > 0 {
-			m.wsInput = m.wsInput[:len(m.wsInput)-1]
+		runes := []rune(m.wsInput)
+		if len(runes) > 0 {
+			m.wsInput = string(runes[:len(runes)-1])
 		}
 		m.wsInputError = ""
 		m.wsCompletions = nil
@@ -524,7 +543,7 @@ func (m Model) handleWorkspaceKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	default:
 		k := msg.String()
-		if len(k) == 1 || k == " " {
+		if len([]rune(k)) == 1 {
 			m.wsInput += k
 			m.wsInputError = ""
 			m.wsCompletions = nil
@@ -554,14 +573,15 @@ func (m Model) handlePlanGoalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "backspace":
-		if len(m.planGoalInput) > 0 {
-			m.planGoalInput = m.planGoalInput[:len(m.planGoalInput)-1]
+		runes := []rune(m.planGoalInput)
+		if len(runes) > 0 {
+			m.planGoalInput = string(runes[:len(runes)-1])
 		}
 		return m, nil
 
 	default:
 		k := msg.String()
-		if len(k) == 1 || k == " " {
+		if len([]rune(k)) == 1 {
 			m.planGoalInput += k
 		}
 		return m, nil
