@@ -150,4 +150,26 @@ var (
 	chatCursorStyle = lipgloss.NewStyle().
 			Foreground(cyan).
 			Bold(true)
+
+	// Message header separator rule (─ chars between role label and timestamp)
+	msgRuleStyle = lipgloss.NewStyle().
+			Foreground(overlay)
+
+	// Message timestamp displayed in header lines
+	msgTimestampStyle = lipgloss.NewStyle().
+				Foreground(dim)
+
+	// Scroll hint shown at the top of the transcript when scrolled up
+	scrollHintStyle = lipgloss.NewStyle().
+			Foreground(cyan).
+			Italic(true)
+
+	// Empty-state center style for the large heading
+	emptyChatTitleStyle = lipgloss.NewStyle().
+				Foreground(cyan).
+				Bold(true)
+
+	// Empty-state hint lines
+	emptyChatHintStyle = lipgloss.NewStyle().
+				Foreground(dim)
 )

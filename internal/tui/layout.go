@@ -20,7 +20,7 @@ func computeLayout(w, h int) layoutDimensions {
 	ld := layoutDimensions{
 		totalW:    w,
 		totalH:    h,
-		contentH:  h - 5, // top bar + bottom bar
+		contentH:  h - 6, // topBar + "\n" + tabs + "\n" + content + "\n" + bottomBar
 		showLeft:  true,
 		showRight: true,
 	}
