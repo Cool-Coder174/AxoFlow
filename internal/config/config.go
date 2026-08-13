@@ -43,9 +43,9 @@ type WorkspaceEntry struct {
 
 func DefaultConfig() Config {
 	return Config{
-		Version:        "0.2.0",
-		DefaultAdapter: "cursor-cli",
-		ScanOnInit:     true,
+		Version:         "0.3.0",
+		DefaultAdapter:  "cursor-agent",
+		ScanOnInit:      true,
 		PlannerStrategy: "deterministic",
 		StemmerType:     "simple",
 		LLM: LLMConfig{

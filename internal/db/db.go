@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -32,9 +33,117 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
+// DB exposes the underlying sql.DB for callers that need to run their own
+// transactions. Prefer higher-level methods on Store when possible.
+func (s *Store) DB() *sql.DB {
+	return s.db
+}
+
+// migrations lists versioned, additive schema migrations applied in order.
+// Each migration is idempotent (CREATE ... IF NOT EXISTS / conditional ALTER)
+// so re-running against an already-migrated database is safe. Migrations
+// must be append-only; once a version is released, its SQL is immutable.
+var migrations = []struct {
+	version int
+	name    string
+	stmts   []string
+}{
+	{
+		version: 1,
+		name:    "initial_schema",
+		stmts:   []string{schema},
+	},
+	{
+		version: 2,
+		name:    "plan_approval_and_digest",
+		stmts: []string{
+			`ALTER TABLE plans ADD COLUMN digest TEXT DEFAULT ''`,
+			`ALTER TABLE plans ADD COLUMN approved_digest TEXT DEFAULT ''`,
+			`ALTER TABLE plans ADD COLUMN approved_at DATETIME`,
+			`ALTER TABLE plans ADD COLUMN repo_head TEXT DEFAULT ''`,
+			`ALTER TABLE plans ADD COLUMN repo_dirty INTEGER DEFAULT 0`,
+			`ALTER TABLE plans ADD COLUMN target_paths_json TEXT DEFAULT '[]'`,
+			`ALTER TABLE runs ADD COLUMN reason TEXT DEFAULT ''`,
+			`ALTER TABLE runs ADD COLUMN changes_may_exist INTEGER DEFAULT 0`,
+		},
+	},
+}
+
 func (s *Store) migrate() error {
-	_, err := s.db.Exec(schema)
-	return err
+	if _, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
+		version INTEGER PRIMARY KEY,
+		name TEXT NOT NULL,
+		applied_at DATETIME DEFAULT CURRENT_TIMESTAMP
+	)`); err != nil {
+		return fmt.Errorf("create schema_migrations: %w", err)
+	}
+
+	applied := make(map[int]bool)
+	rows, err := s.db.Query(`SELECT version FROM schema_migrations`)
+	if err != nil {
+		return fmt.Errorf("read schema_migrations: %w", err)
+	}
+	for rows.Next() {
+		var v int
+		if err := rows.Scan(&v); err != nil {
+			rows.Close()
+			return err
+		}
+		applied[v] = true
+	}
+	rows.Close()
+
+	maxKnown := 0
+	for _, m := range migrations {
+		if m.version > maxKnown {
+			maxKnown = m.version
+		}
+	}
+	// Detect a database at a higher schema version than this binary knows
+	// about. Refuse to open rather than silently downgrading.
+	var maxApplied int
+	if err := s.db.QueryRow(`SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&maxApplied); err == nil {
+		if maxApplied > maxKnown {
+			return fmt.Errorf("database schema version %d is newer than this binary supports (max %d); upgrade axoflow", maxApplied, maxKnown)
+		}
+	}
+
+	for _, m := range migrations {
+		if applied[m.version] {
+			continue
+		}
+		tx, err := s.db.Begin()
+		if err != nil {
+			return fmt.Errorf("migrate %d begin: %w", m.version, err)
+		}
+		for _, stmt := range m.stmts {
+			if _, err := tx.Exec(stmt); err != nil {
+				// SQLite ALTER TABLE ADD COLUMN fails with "duplicate column"
+				// when the column already exists (e.g. because the initial
+				// schema was applied at v1 with the new columns). Treat as no-op.
+				if !isDuplicateColumn(err) {
+					_ = tx.Rollback()
+					return fmt.Errorf("migrate %d exec: %w", m.version, err)
+				}
+			}
+		}
+		if _, err := tx.Exec(`INSERT INTO schema_migrations (version, name) VALUES (?, ?)`, m.version, m.name); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("migrate %d record: %w", m.version, err)
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("migrate %d commit: %w", m.version, err)
+		}
+	}
+	return nil
+}
+
+func isDuplicateColumn(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "duplicate column name") || strings.Contains(msg, "already exists")
 }
 
 const schema = `
@@ -47,8 +156,14 @@ CREATE TABLE IF NOT EXISTS plans (
 	adapter TEXT,
 	risk_notes_json TEXT,
 	target_modules_json TEXT,
+	target_paths_json TEXT DEFAULT '[]',
 	needs_approval INTEGER DEFAULT 1,
 	status TEXT DEFAULT 'draft',
+	digest TEXT DEFAULT '',
+	approved_digest TEXT DEFAULT '',
+	approved_at DATETIME,
+	repo_head TEXT DEFAULT '',
+	repo_dirty INTEGER DEFAULT 0,
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
@@ -62,6 +177,8 @@ CREATE TABLE IF NOT EXISTS runs (
 	started_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 	ended_at DATETIME,
 	error TEXT,
+	reason TEXT DEFAULT '',
+	changes_may_exist INTEGER DEFAULT 0,
 	FOREIGN KEY (plan_id) REFERENCES plans(id)
 );
 
@@ -178,27 +295,43 @@ CREATE INDEX IF NOT EXISTS idx_exec_run ON execution_results(run_id);
 
 // --- Plans ---
 
+const planColumns = `id, goal, repo_path, repo_summary, steps_json, adapter,
+	risk_notes_json, target_modules_json, target_paths_json,
+	needs_approval, status, digest, approved_digest, approved_at,
+	repo_head, repo_dirty, created_at, updated_at`
+
 func (s *Store) SavePlan(p models.Plan) error {
 	stepsJSON, _ := json.Marshal(p.Steps)
 	risksJSON, _ := json.Marshal(p.RiskNotes)
 	targetsJSON, _ := json.Marshal(p.TargetModules)
+	targetPathsJSON, _ := json.Marshal(p.TargetPaths)
+	approvedAt := ""
+	if !p.ApprovedAt.IsZero() {
+		approvedAt = p.ApprovedAt.Format(time.RFC3339)
+	}
 	_, err := s.db.Exec(`
-		INSERT OR REPLACE INTO plans (id, goal, repo_path, repo_summary, steps_json, adapter, risk_notes_json, target_modules_json, needs_approval, status, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		INSERT OR REPLACE INTO plans (
+			id, goal, repo_path, repo_summary, steps_json, adapter,
+			risk_notes_json, target_modules_json, target_paths_json,
+			needs_approval, status, digest, approved_digest, approved_at,
+			repo_head, repo_dirty, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		p.ID, p.Goal, p.RepoPath, p.RepoSummary, string(stepsJSON), p.Adapter,
-		string(risksJSON), string(targetsJSON), boolToInt(p.NeedsApproval), string(p.Status),
+		string(risksJSON), string(targetsJSON), string(targetPathsJSON),
+		boolToInt(p.NeedsApproval), string(p.Status), p.Digest, p.ApprovedDigest, approvedAt,
+		p.RepoHead, boolToInt(p.RepoDirty),
 		p.CreatedAt.Format(time.RFC3339), p.UpdatedAt.Format(time.RFC3339),
 	)
 	return err
 }
 
 func (s *Store) GetPlan(id string) (models.Plan, error) {
-	row := s.db.QueryRow(`SELECT id, goal, repo_path, repo_summary, steps_json, adapter, risk_notes_json, target_modules_json, needs_approval, status, created_at, updated_at FROM plans WHERE id = ? OR id LIKE ?`, id, id+"%")
+	row := s.db.QueryRow(`SELECT `+planColumns+` FROM plans WHERE id = ? OR id LIKE ?`, id, id+"%")
 	return scanPlan(row)
 }
 
 func (s *Store) ListPlans(limit int) ([]models.Plan, error) {
-	rows, err := s.db.Query(`SELECT id, goal, repo_path, repo_summary, steps_json, adapter, risk_notes_json, target_modules_json, needs_approval, status, created_at, updated_at FROM plans ORDER BY created_at DESC LIMIT ?`, limit)
+	rows, err := s.db.Query(`SELECT `+planColumns+` FROM plans ORDER BY created_at DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -216,27 +349,29 @@ func (s *Store) ListPlans(limit int) ([]models.Plan, error) {
 
 // --- Runs ---
 
+const runColumns = `id, plan_id, adapter, status, dry_run, started_at, ended_at, error, reason, changes_may_exist`
+
 func (s *Store) SaveRun(r models.Run) error {
 	ended := ""
 	if !r.EndedAt.IsZero() {
 		ended = r.EndedAt.Format(time.RFC3339)
 	}
 	_, err := s.db.Exec(`
-		INSERT OR REPLACE INTO runs (id, plan_id, adapter, status, dry_run, started_at, ended_at, error)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		INSERT OR REPLACE INTO runs (id, plan_id, adapter, status, dry_run, started_at, ended_at, error, reason, changes_may_exist)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		r.ID, r.PlanID, r.Adapter, string(r.Status), boolToInt(r.DryRun),
-		r.StartedAt.Format(time.RFC3339), ended, r.Error,
+		r.StartedAt.Format(time.RFC3339), ended, r.Error, string(r.Reason), boolToInt(r.ChangesMayExist),
 	)
 	return err
 }
 
 func (s *Store) GetRun(id string) (models.Run, error) {
-	row := s.db.QueryRow(`SELECT id, plan_id, adapter, status, dry_run, started_at, ended_at, error FROM runs WHERE id = ? OR id LIKE ?`, id, id+"%")
+	row := s.db.QueryRow(`SELECT `+runColumns+` FROM runs WHERE id = ? OR id LIKE ?`, id, id+"%")
 	return scanRun(row)
 }
 
 func (s *Store) ListRuns(limit int) ([]models.Run, error) {
-	rows, err := s.db.Query(`SELECT id, plan_id, adapter, status, dry_run, started_at, ended_at, error FROM runs ORDER BY started_at DESC LIMIT ?`, limit)
+	rows, err := s.db.Query(`SELECT `+runColumns+` FROM runs ORDER BY started_at DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -250,6 +385,31 @@ func (s *Store) ListRuns(limit int) ([]models.Run, error) {
 		runs = append(runs, r)
 	}
 	return runs, nil
+}
+
+// RunsForPlan returns all runs bound to a plan, ordered oldest to newest.
+func (s *Store) RunsForPlan(planID string) ([]models.Run, error) {
+	rows, err := s.db.Query(`SELECT `+runColumns+` FROM runs WHERE plan_id = ? ORDER BY started_at ASC`, planID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var runs []models.Run
+	for rows.Next() {
+		r, err := scanRunRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		runs = append(runs, r)
+	}
+	return runs, nil
+}
+
+// ActiveRunForPlan returns any non-terminal run bound to the plan, or an
+// empty Run with err == sql.ErrNoRows when none exist.
+func (s *Store) ActiveRunForPlan(planID string) (models.Run, error) {
+	row := s.db.QueryRow(`SELECT `+runColumns+` FROM runs WHERE plan_id = ? AND status IN ('pending', 'running') ORDER BY started_at DESC LIMIT 1`, planID)
+	return scanRun(row)
 }
 
 // --- Events ---
@@ -591,20 +751,40 @@ type scanner interface {
 
 func scanPlan(row scanner) (models.Plan, error) {
 	var p models.Plan
-	var stepsJSON, risksJSON, targetsJSON, createdStr, updatedStr string
-	var needsApproval int
-	var status string
-	err := row.Scan(&p.ID, &p.Goal, &p.RepoPath, &p.RepoSummary, &stepsJSON, &p.Adapter, &risksJSON, &targetsJSON, &needsApproval, &status, &createdStr, &updatedStr)
+	var stepsJSON, risksJSON, targetsJSON, targetPathsJSON string
+	var createdStr, updatedStr, approvedAtStr sql.NullString
+	var needsApproval, repoDirty int
+	var status, digest, approvedDigest, repoHead string
+	err := row.Scan(
+		&p.ID, &p.Goal, &p.RepoPath, &p.RepoSummary, &stepsJSON, &p.Adapter,
+		&risksJSON, &targetsJSON, &targetPathsJSON,
+		&needsApproval, &status, &digest, &approvedDigest, &approvedAtStr,
+		&repoHead, &repoDirty, &createdStr, &updatedStr,
+	)
 	if err != nil {
 		return p, err
 	}
 	_ = json.Unmarshal([]byte(stepsJSON), &p.Steps)
 	_ = json.Unmarshal([]byte(risksJSON), &p.RiskNotes)
 	_ = json.Unmarshal([]byte(targetsJSON), &p.TargetModules)
+	if targetPathsJSON != "" {
+		_ = json.Unmarshal([]byte(targetPathsJSON), &p.TargetPaths)
+	}
 	p.NeedsApproval = needsApproval == 1
 	p.Status = models.PlanStatus(status)
-	p.CreatedAt, _ = time.Parse(time.RFC3339, createdStr)
-	p.UpdatedAt, _ = time.Parse(time.RFC3339, updatedStr)
+	p.Digest = digest
+	p.ApprovedDigest = approvedDigest
+	p.RepoHead = repoHead
+	p.RepoDirty = repoDirty == 1
+	if createdStr.Valid {
+		p.CreatedAt, _ = time.Parse(time.RFC3339, createdStr.String)
+	}
+	if updatedStr.Valid {
+		p.UpdatedAt, _ = time.Parse(time.RFC3339, updatedStr.String)
+	}
+	if approvedAtStr.Valid && approvedAtStr.String != "" {
+		p.ApprovedAt, _ = time.Parse(time.RFC3339, approvedAtStr.String)
+	}
 	return p, nil
 }
 
@@ -614,19 +794,23 @@ func scanPlanRow(rows *sql.Rows) (models.Plan, error) {
 
 func scanRun(row scanner) (models.Run, error) {
 	var r models.Run
-	var status, startedStr, endedStr, errStr string
-	var dryRun int
-	err := row.Scan(&r.ID, &r.PlanID, &r.Adapter, &status, &dryRun, &startedStr, &endedStr, &errStr)
+	var status, errStr, reason string
+	var startedStr string
+	var endedStr sql.NullString
+	var dryRun, changesMayExist int
+	err := row.Scan(&r.ID, &r.PlanID, &r.Adapter, &status, &dryRun, &startedStr, &endedStr, &errStr, &reason, &changesMayExist)
 	if err != nil {
 		return r, err
 	}
 	r.Status = models.RunStatus(status)
 	r.DryRun = dryRun == 1
 	r.StartedAt, _ = time.Parse(time.RFC3339, startedStr)
-	if endedStr != "" {
-		r.EndedAt, _ = time.Parse(time.RFC3339, endedStr)
+	if endedStr.Valid && endedStr.String != "" {
+		r.EndedAt, _ = time.Parse(time.RFC3339, endedStr.String)
 	}
 	r.Error = errStr
+	r.Reason = models.RunReason(reason)
+	r.ChangesMayExist = changesMayExist == 1
 	return r, nil
 }
 

@@ -4,36 +4,42 @@ import (
 	"testing"
 )
 
-func TestDefaultRegistryHasAdapters(t *testing.T) {
+func TestDefaultRegistryHasCursorAgent(t *testing.T) {
 	reg := DefaultRegistry()
 	all := reg.All()
-	if len(all) != 3 {
-		t.Errorf("expected 3 adapters, got %d", len(all))
+	if len(all) != 1 {
+		t.Fatalf("expected 1 adapter in MVP registry, got %d: %v", len(all), reg.Names())
 	}
-
-	names := reg.Names()
-	expected := []string{"cursor-cli", "claude-code", "opencode"}
-	for i, name := range expected {
-		if names[i] != name {
-			t.Errorf("expected adapter %d to be %s, got %s", i, name, names[i])
-		}
+	if all[0].Name() != "cursor-agent" {
+		t.Errorf("expected cursor-agent, got %s", all[0].Name())
 	}
 }
 
 func TestRegistryGet(t *testing.T) {
 	reg := DefaultRegistry()
 
-	a, err := reg.Get("cursor-cli")
+	a, err := reg.Get("cursor-agent")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if a.Name() != "cursor-cli" {
-		t.Errorf("expected cursor-cli, got %s", a.Name())
+	if a.Name() != "cursor-agent" {
+		t.Errorf("expected cursor-agent, got %s", a.Name())
 	}
 
 	_, err = reg.Get("nonexistent")
 	if err == nil {
 		t.Error("expected error for nonexistent adapter")
+	}
+}
+
+// TestObsoleteAdaptersRemoved ensures no MVP path can accidentally
+// resolve the retired cursor-cli/claude-code/opencode adapters.
+func TestObsoleteAdaptersRemoved(t *testing.T) {
+	reg := DefaultRegistry()
+	for _, name := range []string{"cursor-cli", "claude-code", "opencode"} {
+		if _, err := reg.Get(name); err == nil {
+			t.Errorf("adapter %s should not be registered in MVP registry", name)
+		}
 	}
 }
 

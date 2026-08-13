@@ -1,6 +1,7 @@
 package graph
 
 import (
+	"sort"
 	"strings"
 	"time"
 
@@ -8,18 +9,44 @@ import (
 	"github.com/axoflow/axoflow/internal/repo/manifests"
 )
 
+// Limits bounds the scanner's resource usage. Zero values mean no limit
+// for that dimension. Sensible defaults are applied by NewBuilder.
+type Limits struct {
+	MaxModules int
+	MaxEdges   int
+}
+
+// DefaultLimits are the caps enforced when a caller does not customize
+// them. Matches the MVP envelope (up to 20,000 files, ~2 GB tree) with
+// generous module/edge headroom.
+func DefaultLimits() Limits {
+	return Limits{MaxModules: 5000, MaxEdges: 20000}
+}
+
 type Builder struct {
 	repoRoot string
 	scanners []manifests.ManifestScanner
+	limits   Limits
 }
 
 func NewBuilder(repoRoot string) *Builder {
 	return &Builder{
 		repoRoot: repoRoot,
 		scanners: manifests.AllScanners(),
+		limits:   DefaultLimits(),
 	}
 }
 
+// WithLimits returns a builder that enforces the given resource caps.
+func (b *Builder) WithLimits(l Limits) *Builder {
+	b.limits = l
+	return b
+}
+
+// Build produces a deterministic module graph for the repository rooted
+// at b.repoRoot. Modules are sorted by (Path, Name), edges by
+// (From, To, Kind), and dependency slices are stable across invocations
+// so the plan digest is reproducible.
 func (b *Builder) Build() models.ModuleGraph {
 	g := models.ModuleGraph{
 		RepoPath: b.repoRoot,
@@ -28,6 +55,20 @@ func (b *Builder) Build() models.ModuleGraph {
 
 	for _, scanner := range b.scanners {
 		modules, edges := scanner.DetectModules(b.repoRoot)
+		if b.limits.MaxModules > 0 && len(g.Modules)+len(modules) > b.limits.MaxModules {
+			remaining := b.limits.MaxModules - len(g.Modules)
+			if remaining < 0 {
+				remaining = 0
+			}
+			modules = modules[:remaining]
+		}
+		if b.limits.MaxEdges > 0 && len(g.Edges)+len(edges) > b.limits.MaxEdges {
+			remaining := b.limits.MaxEdges - len(g.Edges)
+			if remaining < 0 {
+				remaining = 0
+			}
+			edges = edges[:remaining]
+		}
 		g.Modules = append(g.Modules, modules...)
 		g.Edges = append(g.Edges, edges...)
 	}
@@ -38,8 +79,36 @@ func (b *Builder) Build() models.ModuleGraph {
 	b.computeDependents(&g)
 	b.detectDuplicateDomains(&g)
 	b.inferSharedModules(&g)
+	b.sortGraph(&g)
 
 	return g
+}
+
+// sortGraph enforces a stable order over the graph so plan digests are
+// reproducible across scans and across operating systems. filepath.Walk
+// order is not guaranteed to match on Windows vs POSIX filesystems.
+func (b *Builder) sortGraph(g *models.ModuleGraph) {
+	sort.SliceStable(g.Modules, func(i, j int) bool {
+		if g.Modules[i].Path != g.Modules[j].Path {
+			return g.Modules[i].Path < g.Modules[j].Path
+		}
+		return g.Modules[i].Name < g.Modules[j].Name
+	})
+	sort.SliceStable(g.Edges, func(i, j int) bool {
+		if g.Edges[i].From != g.Edges[j].From {
+			return g.Edges[i].From < g.Edges[j].From
+		}
+		if g.Edges[i].To != g.Edges[j].To {
+			return g.Edges[i].To < g.Edges[j].To
+		}
+		return g.Edges[i].Kind < g.Edges[j].Kind
+	})
+	for i := range g.Modules {
+		sort.Strings(g.Modules[i].Dependencies)
+		sort.Strings(g.Modules[i].Dependents)
+		sort.Strings(g.Modules[i].Tags)
+		sort.Strings(g.Modules[i].DomainKeywords)
+	}
 }
 
 func (b *Builder) extractDomainKeywords(g *models.ModuleGraph) {

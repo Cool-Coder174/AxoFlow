@@ -1,9 +1,15 @@
-.PHONY: build test lint clean install run tidy
+.PHONY: build test race vet lint clean install run tui tidy verify doctor scan init-repo
 
 BINARY := axoflow
 BUILD_DIR := bin
-VERSION := 0.1.0
-LDFLAGS := -ldflags "-s -w -X main.version=$(VERSION)"
+VERSION ?= dev
+COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
+BUILD_DATE ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+
+LDFLAGS := -ldflags "-s -w \
+  -X github.com/axoflow/axoflow/cmd/axoflow/commands.Version=$(VERSION) \
+  -X github.com/axoflow/axoflow/cmd/axoflow/commands.Commit=$(COMMIT) \
+  -X github.com/axoflow/axoflow/cmd/axoflow/commands.BuildDate=$(BUILD_DATE)"
 
 build:
 	go build $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY) ./cmd/axoflow
@@ -18,7 +24,16 @@ tui:
 	go run ./cmd/axoflow tui
 
 test:
-	go test ./... -v
+	go test ./...
+
+race:
+	go test -race ./...
+
+vet:
+	go vet ./...
+
+verify:
+	go mod verify
 
 lint:
 	golangci-lint run ./...

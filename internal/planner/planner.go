@@ -2,6 +2,7 @@ package planner
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -79,6 +80,11 @@ func (p *Planner) CreatePlanWithContext(input PlanInput) models.Plan {
 		targetModules = graph.FindRelevantModules(*input.Graph, keywords, 5)
 		for _, m := range targetModules {
 			plan.TargetModules = append(plan.TargetModules, m.Name)
+			// Populate concrete repo-relative paths. The workflow service
+			// canonicalizes these and rejects any that escape the repo root.
+			if m.Path != "" && m.Path != "." {
+				plan.TargetPaths = append(plan.TargetPaths, m.Path)
+			}
 		}
 	}
 
@@ -95,6 +101,12 @@ func (p *Planner) CreatePlanWithContext(input PlanInput) models.Plan {
 	plan.RiskNotes = p.assessRisks(input.Goal, input.Profile, targetModules, priorTargets)
 
 	_ = priorTargets
+
+	// Stable ordering for reproducible plan digests. TargetModules and
+	// TargetPaths are user-visible summaries — sorting them does not
+	// change semantics but keeps the canonical serialization stable.
+	sort.Strings(plan.TargetModules)
+	sort.Strings(plan.TargetPaths)
 
 	return plan
 }

@@ -31,3 +31,9 @@ dist/
 # Environment
 .env
 .env.local
+
+# Local build artifacts and baseline logs (repo-root only, not source files)
+/axoflow
+/axoflow.exe
+/History/
+

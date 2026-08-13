@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -9,17 +10,15 @@ import (
 	"github.com/axoflow/axoflow/internal/adapters"
 	"github.com/axoflow/axoflow/internal/app"
 	"github.com/axoflow/axoflow/internal/chat"
+	"github.com/axoflow/axoflow/internal/cursoragent"
 	"github.com/axoflow/axoflow/internal/llm"
 	"github.com/axoflow/axoflow/internal/memory"
 	"github.com/axoflow/axoflow/internal/models"
-	"github.com/axoflow/axoflow/internal/planner"
-	"github.com/axoflow/axoflow/internal/repo"
 	"github.com/axoflow/axoflow/internal/repo/domains"
-	"github.com/axoflow/axoflow/internal/repo/graph"
 	"github.com/axoflow/axoflow/internal/repo/introspect"
 	"github.com/axoflow/axoflow/internal/repo/synthesis"
-	"github.com/axoflow/axoflow/internal/runs"
 	"github.com/axoflow/axoflow/internal/state"
+	"github.com/axoflow/axoflow/internal/workflow"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 )
@@ -71,9 +70,14 @@ type scanDoneMsg struct {
 	memory  models.RepoMemory
 }
 type planDoneMsg struct{ plan models.Plan }
+type approveDoneMsg struct {
+	plan models.Plan
+	err  error
+}
 type runDoneMsg struct {
 	run  models.Run
 	plan models.Plan
+	err  error
 }
 type loadDataMsg struct {
 	plans []models.Plan
@@ -102,21 +106,24 @@ type Model struct {
 	adapterInfo []adapterStatus
 	scanning    bool
 	planning    bool
+	approving   bool
 	running     bool
+	dryRunNext  bool
 	statusMsg   string
+	lastError   string
 	scrollY     int
 
 	// Mode system
 	mode InputMode
 
 	// Chat state
-	chatEngine      *chat.Engine
-	chatInput       string
+	chatEngine       *chat.Engine
+	chatInput        string
 	chatStreaming    bool
-	chatStreamBuf   string
-	chatScrollOffset int // lines scrolled up from the bottom (0 = stick to bottom)
-	chatCancel      context.CancelFunc
-	streamCh        <-chan llm.StreamChunk
+	chatStreamBuf    string
+	chatScrollOffset int
+	chatCancel       context.CancelFunc
+	streamCh         <-chan llm.StreamChunk
 
 	// Workspace picker
 	wsInput         string
@@ -211,15 +218,42 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.chatScrollOffset = 0
 		return m, nil
 
+	case approveDoneMsg:
+		m.approving = false
+		if msg.err != nil {
+			m.lastError = msg.err.Error()
+			m.statusMsg = "Action failed: " + msg.err.Error()
+			m.chatEngine.AddSystemNotice("Action failed: " + msg.err.Error())
+			return m, doLoadData(m.app)
+		}
+		m.state.SetCurrentPlan(msg.plan)
+		verb := "Approved"
+		if msg.plan.Status == models.PlanStatusRejected {
+			verb = "Rejected"
+		}
+		m.statusMsg = fmt.Sprintf("%s %s", verb, msg.plan.ID[:8])
+		m.chatEngine.AddSystemNotice(fmt.Sprintf("%s plan %s (digest %s)", verb, msg.plan.ID[:8], truncate(msg.plan.Digest, 12)))
+		return m, doLoadData(m.app)
+
 	case runDoneMsg:
 		m.running = false
+		if msg.err != nil {
+			m.lastError = msg.err.Error()
+		}
 		m.state.SetCurrentRun(msg.run)
 		m.state.CurrentPlan = &msg.plan
 		m.state.Runs = append([]models.Run{msg.run}, m.state.Runs...)
-		m.chatEngine.AddSystemNotice(fmt.Sprintf("Run %s — %s", msg.run.ID[:8], msg.run.Status))
-		m.statusMsg = fmt.Sprintf("Run %s — %s", msg.run.ID[:8], msg.run.Status)
+		notice := fmt.Sprintf("Run %s — %s", short(msg.run.ID), msg.run.Status)
+		if msg.run.Reason != "" {
+			notice += " (" + string(msg.run.Reason) + ")"
+		}
+		if msg.run.ChangesMayExist {
+			notice += " · changes_may_exist: inspect working tree"
+		}
+		m.chatEngine.AddSystemNotice(notice)
+		m.statusMsg = notice
 		m.chatScrollOffset = 0
-		return m, nil
+		return m, doLoadData(m.app)
 
 	case loadDataMsg:
 		m.state.Plans = msg.plans
@@ -379,15 +413,46 @@ func (m Model) handleNavigationKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.statusMsg = "Enter goal for new plan…"
 		return m, nil
 
+	case "a":
+		// The selected plan becomes the current plan. Approval binds the
+		// canonical digest and repository snapshot to it; only after this
+		// does 'x' or 'X' produce an execution.
+		if plan := m.selectionAsCurrentPlan(); plan != nil && !m.approving {
+			m.approving = true
+			m.statusMsg = fmt.Sprintf("Approving %s…", plan.ID[:8])
+			return m, doApprove(m.app, plan.ID)
+		}
+		m.statusMsg = "No plan selected — press 'n' to create one"
+
+	case "R":
+		if plan := m.selectionAsCurrentPlan(); plan != nil && !m.approving {
+			m.approving = true
+			m.statusMsg = fmt.Sprintf("Rejecting %s…", plan.ID[:8])
+			return m, doReject(m.app, plan.ID)
+		}
+		m.statusMsg = "No plan selected"
+
 	case "x":
-		if m.state.CurrentPlan != nil && !m.running {
+		// Live execution of the current plan. Refuses if the plan is not
+		// approved; the workflow service returns a typed error that we
+		// surface in the status bar.
+		if plan := m.selectionAsCurrentPlan(); plan != nil && !m.running {
 			m.running = true
-			m.statusMsg = "Executing run…"
-			return m, doRun(m.app, *m.state.CurrentPlan)
+			m.dryRunNext = false
+			m.statusMsg = "Executing (live)…"
+			return m, doRun(m.app, *plan, false)
 		}
-		if m.state.CurrentPlan == nil {
-			m.statusMsg = "No plan — press 'n' to create one"
+		m.statusMsg = "No plan selected"
+
+	case "X":
+		// Dry-run: previews the invocation without spawning the agent.
+		if plan := m.selectionAsCurrentPlan(); plan != nil && !m.running {
+			m.running = true
+			m.dryRunNext = true
+			m.statusMsg = "Executing (dry-run)…"
+			return m, doRun(m.app, *plan, true)
 		}
+		m.statusMsg = "No plan selected"
 
 	case "g":
 		if !m.scanning {
@@ -629,12 +694,12 @@ func (m Model) executeChatAction(action *chat.Action) (Model, tea.Cmd) {
 		m.chatEngine.AddAssistantMessage("Please provide a goal for the plan.")
 
 	case chat.ActionRun:
-		if m.state.CurrentPlan != nil && !m.running {
+		if plan := m.selectionAsCurrentPlan(); plan != nil && !m.running {
 			m.running = true
-			m.chatEngine.AddSystemNotice("Executing current plan…")
-			return m, doRun(m.app, *m.state.CurrentPlan)
+			m.chatEngine.AddSystemNotice("Executing current plan (dry-run for safety in chat mode)…")
+			return m, doRun(m.app, *plan, true)
 		}
-		m.chatEngine.AddAssistantMessage("No plan to run. Create one first with 'plan <goal>'.")
+		m.chatEngine.AddAssistantMessage("No plan to run. Create one first with 'plan <goal>', then press 'a' to approve.")
 
 	case chat.ActionShowModules:
 		m.currentView = viewModules
@@ -999,7 +1064,26 @@ func (m Model) renderPlansView(w int) string {
 
 		if i == m.state.SelectedPlan {
 			c.WriteString(dimStyle.Render(fmt.Sprintf("    adapter: %s  steps: %d", p.Adapter, len(p.Steps))) + "\n")
-			if len(p.TargetModules) > 0 {
+			if p.Digest != "" {
+				c.WriteString(dimStyle.Render(fmt.Sprintf("    digest:  %s", truncate(p.Digest, 16))) + "\n")
+			}
+			if p.Status == models.PlanStatusApproved || p.ApprovedDigest != "" {
+				approvedNote := "approved"
+				if p.ApprovedDigest != p.Digest {
+					approvedNote = statusErr.Render("digest mismatch") + " (tampered after approval)"
+				}
+				c.WriteString(dimStyle.Render("    approval: ") + approvedNote + "\n")
+				if p.RepoHead != "" {
+					dirty := ""
+					if p.RepoDirty {
+						dirty = " (dirty)"
+					}
+					c.WriteString(dimStyle.Render(fmt.Sprintf("    head:     %s%s", short(p.RepoHead), dirty)) + "\n")
+				}
+			}
+			if len(p.TargetPaths) > 0 {
+				c.WriteString(dimStyle.Render(fmt.Sprintf("    paths:   %s", strings.Join(p.TargetPaths, ", "))) + "\n")
+			} else if len(p.TargetModules) > 0 {
 				c.WriteString(dimStyle.Render(fmt.Sprintf("    targets: %s", strings.Join(p.TargetModules, ", "))) + "\n")
 			}
 			c.WriteString(dimStyle.Render(fmt.Sprintf("    created: %s", p.CreatedAt.Format("2006-01-02 15:04"))) + "\n")
@@ -1022,6 +1106,8 @@ func (m Model) renderPlansView(w int) string {
 					c.WriteString(statusWarn.Render("    ⚠ ") + dimStyle.Render(r) + "\n")
 				}
 			}
+			c.WriteString("\n")
+			c.WriteString(dimStyle.Render("    Keys: a=approve  R=reject  X=dry-run  x=execute (live)") + "\n")
 			c.WriteString("\n")
 		}
 	}
@@ -1216,30 +1302,44 @@ func (m Model) renderHelpView(w int) string {
 
 // --- Tea commands ---
 
+// workflowService returns a service bound to the current app configuration.
+// A helper isolates the wiring so every command that needs it does not
+// have to re-derive the same construction each time. Errors returned by
+// New are only for programmer errors (nil store) that cannot happen here
+// because EnsureStore is called at startup.
+func workflowService(a *app.App) *workflow.Service {
+	svc, _ := workflow.New(a.Store, a.Registry, a.RepoRoot, a.Config.Policy.RequireApproval)
+	return svc
+}
+
 func doScan(a *app.App) tea.Cmd {
 	return func() tea.Msg {
-		profile, err := repo.Scan(a.RepoRoot)
+		if a.Store == nil {
+			_ = a.EnsureStore()
+		}
+		svc := workflowService(a)
+		if svc == nil {
+			return scanDoneMsg{profile: models.RepoProfile{Name: "scan failed: store unavailable"}}
+		}
+		result, err := svc.Scan(context.Background())
 		if err != nil {
-			return scanDoneMsg{profile: models.RepoProfile{Name: "scan failed"}}
+			return scanDoneMsg{profile: models.RepoProfile{Name: "scan failed: " + err.Error()}}
 		}
 
-		builder := graph.NewBuilder(a.RepoRoot)
-		moduleGraph := builder.Build()
-
 		enricher := introspect.NewManifestEnricher()
-		for i := range moduleGraph.Modules {
-			_ = enricher.EnrichModule(a.RepoRoot, &moduleGraph.Modules[i])
+		for i := range result.Graph.Modules {
+			_ = enricher.EnrichModule(a.RepoRoot, &result.Graph.Modules[i])
 		}
 
 		structScanner := introspect.NewStructureScanner()
-		for i := range moduleGraph.Modules {
-			_ = structScanner.EnrichModule(a.RepoRoot, &moduleGraph.Modules[i])
+		for i := range result.Graph.Modules {
+			_ = structScanner.EnrichModule(a.RepoRoot, &result.Graph.Modules[i])
 		}
 
 		astIntrospector := introspect.NewASTIntrospector()
 		introspections := make(map[string]*introspect.ModuleIntrospection)
-		for i := range moduleGraph.Modules {
-			m := &moduleGraph.Modules[i]
+		for i := range result.Graph.Modules {
+			m := &result.Graph.Modules[i]
 			intro, _ := astIntrospector.IntrospectModule(a.RepoRoot, m)
 			if intro != nil && intro.FilesAnalyzed > 0 {
 				introspections[m.Path] = intro
@@ -1256,9 +1356,9 @@ func doScan(a *app.App) tea.Cmd {
 			moduleImports[path] = intro.AllImports
 		}
 		domainExtractor := domains.NewExtractor()
-		scoredDomains := domainExtractor.Extract(moduleGraph, moduleSymbols, moduleImports)
-		for i := range moduleGraph.Modules {
-			m := &moduleGraph.Modules[i]
+		scoredDomains := domainExtractor.Extract(result.Graph, moduleSymbols, moduleImports)
+		for i := range result.Graph.Modules {
+			m := &result.Graph.Modules[i]
 			if kws, ok := scoredDomains[m.Path]; ok {
 				m.DomainKeywords = nil
 				for _, kw := range kws {
@@ -1271,67 +1371,94 @@ func doScan(a *app.App) tea.Cmd {
 		}
 
 		synth := synthesis.New()
-		archSummary := synth.Synthesize(moduleGraph, profile, scoredDomains)
-
-		profile.ModuleCount = len(moduleGraph.Modules)
-		profile.Ecosystems = moduleGraph.Ecosystems()
+		archSummary := synth.Synthesize(result.Graph, result.Profile, scoredDomains)
 
 		var mem models.RepoMemory
 		if a.Store != nil {
-			_ = a.Store.SaveRepoProfile(profile)
-			_ = a.Store.SaveModuleGraph(moduleGraph)
-
 			memStore := memory.New(a.Store, a.RepoRoot)
-			_ = memStore.Refresh(moduleGraph, profile, archSummary.Format())
+			_ = memStore.Refresh(result.Graph, result.Profile, archSummary.Format())
 			mem, _ = memStore.GetSnapshot()
 		}
 
-		return scanDoneMsg{profile: profile, graph: moduleGraph, memory: mem}
+		return scanDoneMsg{profile: result.Profile, graph: result.Graph, memory: mem}
 	}
 }
 
 func doPlan(a *app.App, goal string, st *state.AppState) tea.Cmd {
 	return func() tea.Msg {
-		profile := models.RepoProfile{Path: a.RepoRoot, Name: "workspace"}
-		if st.Profile != nil {
-			profile = *st.Profile
+		if a.Store == nil {
+			_ = a.EnsureStore()
 		}
-
-		p := planner.New(a.Registry)
-		input := planner.PlanInput{
-			Goal:          goal,
-			Profile:       profile,
-			PolicyRequire: a.Config.Policy.RequireApproval,
+		svc := workflowService(a)
+		if svc == nil {
+			return planDoneMsg{}
+		}
+		result := workflow.ScanResult{}
+		if st.Profile != nil {
+			result.Profile = *st.Profile
 		}
 		if st.Graph != nil {
-			input.Graph = st.Graph
+			result.Graph = *st.Graph
 		}
-		if st.Memory != nil {
-			input.Memory = st.Memory
-		}
-
-		plan := p.CreatePlanWithContext(input)
-		if a.Store != nil {
-			_ = a.Store.SavePlan(plan)
+		plan, err := svc.CreatePlan(context.Background(), goal, result)
+		if err != nil {
+			// Surface the failure as a plan with a diagnostic goal string.
+			return planDoneMsg{plan: models.Plan{Goal: "plan failed: " + err.Error()}}
 		}
 		return planDoneMsg{plan: plan}
 	}
 }
 
-func doRun(a *app.App, plan models.Plan) tea.Cmd {
+// doApprove approves the highlighted plan through the workflow service.
+// The plan's canonical digest and repository snapshot are locked in so
+// any subsequent tampering or repo drift will refuse execution.
+func doApprove(a *app.App, planID string) tea.Cmd {
+	return func() tea.Msg {
+		svc := workflowService(a)
+		if svc == nil {
+			return approveDoneMsg{err: errors.New("workflow unavailable")}
+		}
+		plan, err := svc.ApprovePlan(context.Background(), planID)
+		return approveDoneMsg{plan: plan, err: err}
+	}
+}
+
+// doReject moves a plan to the rejected terminal state so it cannot be
+// executed. Reason text is added as a risk note for later review.
+func doReject(a *app.App, planID string) tea.Cmd {
+	return func() tea.Msg {
+		svc := workflowService(a)
+		if svc == nil {
+			return approveDoneMsg{err: errors.New("workflow unavailable")}
+		}
+		plan, err := svc.RejectPlan(context.Background(), planID, "rejected via TUI")
+		return approveDoneMsg{plan: plan, err: err}
+	}
+}
+
+func doRun(a *app.App, plan models.Plan, dryRun bool) tea.Cmd {
 	return func() tea.Msg {
 		if a.Store == nil {
 			_ = a.EnsureStore()
 		}
-		runner := runs.New(a.Store, a.Registry)
-		run, _ := runner.Execute(context.Background(), &plan)
+		svc := workflowService(a)
+		if svc == nil {
+			return runDoneMsg{plan: plan, err: errors.New("workflow unavailable")}
+		}
+		var runner workflow.Runner
+		if plan.Adapter == cursoragent.AdapterName {
+			runner = cursoragent.NewRunner(a.Store)
+		} else {
+			runner = workflow.NewAdapterRunner(a.Store, a.Registry)
+		}
+		run, err := svc.Execute(context.Background(), plan.ID, runner, workflow.ExecuteOptions{DryRun: dryRun})
 
 		if a.Store != nil {
 			memStore := memory.New(a.Store, a.RepoRoot)
 			_ = memStore.RecordRunResult(plan.Goal, plan.Adapter, run.Status == models.RunStatusDone)
 		}
 
-		return runDoneMsg{run: run, plan: plan}
+		return runDoneMsg{run: run, plan: plan, err: err}
 	}
 }
 
@@ -1402,4 +1529,26 @@ func truncate(s string, max int) string {
 		return s
 	}
 	return s[:max-1] + "…"
+}
+
+// selectionAsCurrentPlan is the canonical way to derive "the plan the
+// operator is acting on". Previously the TUI kept CurrentPlan separate
+// from the selected row in the Plans view, which meant approve/run could
+// operate on a plan the operator wasn't looking at. This helper unifies
+// them: highlighted plan == current plan, always.
+func (m *Model) selectionAsCurrentPlan() *models.Plan {
+	if plan := m.state.SelectedPlanItem(); plan != nil {
+		m.state.CurrentPlan = plan
+		return plan
+	}
+	return m.state.CurrentPlan
+}
+
+// short returns the first 8 characters of an ID or the full string if
+// shorter. It handles empty/short IDs without panicking.
+func short(id string) string {
+	if len(id) >= 8 {
+		return id[:8]
+	}
+	return id
 }

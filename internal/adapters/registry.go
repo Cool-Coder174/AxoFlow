@@ -48,10 +48,13 @@ func (r *Registry) Names() []string {
 	return r.order
 }
 
+// DefaultRegistry returns the registry with adapters available in the MVP
+// build. Non-MVP adapters (Claude Code, OpenCode) are intentionally not
+// registered so the planner cannot select them and the TUI cannot present
+// them as ready. They can be re-enabled in future phases once their
+// process contracts are audited.
 func DefaultRegistry() *Registry {
 	reg := NewRegistry()
-	reg.Register(NewCursorCLI())
-	reg.Register(NewClaudeCode())
-	reg.Register(NewOpenCode())
+	reg.Register(NewCursorAgent())
 	return reg
 }
