@@ -413,13 +413,14 @@ func (m Model) handleNavigationKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.statusMsg = "Enter goal for new plan…"
 		return m, nil
 
-	case "a":
+	case "A":
 		// The selected plan becomes the current plan. Approval binds the
 		// canonical digest and repository snapshot to it; only after this
-		// does 'x' or 'X' produce an execution.
+		// does 'x' or 'X' produce an execution. Uppercase to avoid
+		// colliding with lowercase 'a' (add workspace).
 		if plan := m.selectionAsCurrentPlan(); plan != nil && !m.approving {
 			m.approving = true
-			m.statusMsg = fmt.Sprintf("Approving %s…", plan.ID[:8])
+			m.statusMsg = fmt.Sprintf("Approving %s…", short(plan.ID))
 			return m, doApprove(m.app, plan.ID)
 		}
 		m.statusMsg = "No plan selected — press 'n' to create one"
@@ -427,7 +428,7 @@ func (m Model) handleNavigationKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "R":
 		if plan := m.selectionAsCurrentPlan(); plan != nil && !m.approving {
 			m.approving = true
-			m.statusMsg = fmt.Sprintf("Rejecting %s…", plan.ID[:8])
+			m.statusMsg = fmt.Sprintf("Rejecting %s…", short(plan.ID))
 			return m, doReject(m.app, plan.ID)
 		}
 		m.statusMsg = "No plan selected"
@@ -1107,7 +1108,7 @@ func (m Model) renderPlansView(w int) string {
 				}
 			}
 			c.WriteString("\n")
-			c.WriteString(dimStyle.Render("    Keys: a=approve  R=reject  X=dry-run  x=execute (live)") + "\n")
+			c.WriteString(dimStyle.Render("    Keys: A=approve  R=reject  X=dry-run  x=execute (live)") + "\n")
 			c.WriteString("\n")
 		}
 	}
@@ -1261,9 +1262,20 @@ func (m Model) renderHelpView(w int) string {
 	c.WriteString(helpLine("s", "Scan workspace"))
 	c.WriteString(helpLine("g", "Refresh module graph"))
 	c.WriteString(helpLine("n", "New plan (enter goal)"))
-	c.WriteString(helpLine("x", "Execute current plan"))
+	c.WriteString(helpLine("A", "Approve highlighted plan (binds digest + git snapshot)"))
+	c.WriteString(helpLine("R", "Reject highlighted plan"))
+	c.WriteString(helpLine("X", "Dry-run highlighted plan (no agent spawn)"))
+	c.WriteString(helpLine("x", "Execute highlighted plan (live)"))
 	c.WriteString(helpLine("↑/↓ or j/k", "Navigate lists / scroll"))
 	c.WriteString(helpLine("q", "Quit"))
+	c.WriteString("\n")
+
+	c.WriteString(sectionTitle.Render("  MVP Journey") + "\n")
+	c.WriteString(dimStyle.Render("    1. Press 's' to scan the workspace") + "\n")
+	c.WriteString(dimStyle.Render("    2. Press 'n' and enter a goal to hatch a plan") + "\n")
+	c.WriteString(dimStyle.Render("    3. Press 'p' to view plans; highlight one with j/k") + "\n")
+	c.WriteString(dimStyle.Render("    4. Press 'A' to approve; 'X' to dry-run; 'x' to execute live") + "\n")
+	c.WriteString(dimStyle.Render("    5. Press 'r' to review run status; refuses if digest or snapshot drifts") + "\n")
 	c.WriteString("\n")
 
 	c.WriteString(sectionTitle.Render("  Chat Input Mode") + "\n")
