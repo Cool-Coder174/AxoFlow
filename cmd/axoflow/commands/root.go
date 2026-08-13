@@ -16,9 +16,15 @@ var rootCmd = &cobra.Command{
 	Short: "AxoFlow — TUI-first coding agent orchestration",
 	Long: asciiLogo + `
 
-  AxoFlow is a terminal-native orchestration layer for coding agents.
-  Scan repos, build plans, route execution to adapters like Cursor CLI,
-  Claude Code, or OpenCode — all from a polished TUI.
+  AxoFlow is a terminal-native control plane for the Cursor Agent CLI.
+  Scan a repo, build a deterministic plan, approve it, then delegate
+  execution to the Cursor Agent — all from a polished TUI.
+
+  MVP journey:
+    axoflow scan
+    axoflow plan "<goal>"
+    axoflow approve <plan-id>
+    axoflow run <plan-id> [--dry-run]
 
   Run without arguments to launch the interactive TUI.`,
 	RunE: func(cmd *cobra.Command, args []string) error {

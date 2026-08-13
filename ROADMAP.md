@@ -1,7 +1,20 @@
-# AxoFlow — Credential-Dependent Feature Roadmap
+# AxoFlow — Post-MVP Feature Roadmap
 
-This document tracks features that require API credentials, running services,
-or external accounts to fully test and validate.
+This document tracks features **explicitly deferred beyond the MVP**. The
+MVP scope is: repository scan → deterministic plan → human approval →
+Cursor Agent execution, exposed through the CLI and TUI (see the
+[README](./README.md)).
+
+Everything listed below requires either API credentials, additional
+running services, external accounts, or additional adapter contracts —
+none of which the MVP depends on. When these phases land they must:
+
+1. Route every user action through `internal/workflow.Service` (no
+   private planner/runner combinations).
+2. Preserve the approval invariants: digest binding, git snapshot
+   binding, single active run per plan, and target-path safety.
+3. Add typed transitions in `models.PlanStatus.CanTransitionTo` /
+   `RunStatus` — never mutate status fields directly.
 
 ---
 

@@ -4,23 +4,98 @@ import "time"
 
 type PlanStatus string
 
+// Plan lifecycle:
+//
+//	draft ─► ready ─► approved ─► running ─► done
+//	          │           │           │       │
+//	          ▼           ▼           ▼       ▼
+//	       rejected    superseded   failed  aborted
+//	                                        cancelled
+//
+// A plan is created as draft. Once its steps are fully populated it moves
+// to ready. Approval binds a canonical digest and repository snapshot.
+// Executing an approved plan transitions it through running to a terminal
+// state (done, failed, aborted, cancelled). A plan may also be rejected
+// prior to execution, or superseded when the repository state changes.
 const (
-	PlanStatusDraft    PlanStatus = "draft"
-	PlanStatusReady    PlanStatus = "ready"
-	PlanStatusApproved PlanStatus = "approved"
-	PlanStatusRunning  PlanStatus = "running"
-	PlanStatusDone     PlanStatus = "done"
-	PlanStatusFailed   PlanStatus = "failed"
+	PlanStatusDraft      PlanStatus = "draft"
+	PlanStatusReady      PlanStatus = "ready"
+	PlanStatusApproved   PlanStatus = "approved"
+	PlanStatusRejected   PlanStatus = "rejected"
+	PlanStatusSuperseded PlanStatus = "superseded"
+	PlanStatusRunning    PlanStatus = "running"
+	PlanStatusDone       PlanStatus = "done"
+	PlanStatusFailed     PlanStatus = "failed"
+	PlanStatusAborted    PlanStatus = "aborted"
+	PlanStatusCancelled  PlanStatus = "cancelled"
 )
+
+// IsTerminal reports whether a plan is in a final, non-transitionable state.
+func (s PlanStatus) IsTerminal() bool {
+	switch s {
+	case PlanStatusDone, PlanStatusFailed, PlanStatusAborted, PlanStatusCancelled,
+		PlanStatusRejected, PlanStatusSuperseded:
+		return true
+	}
+	return false
+}
+
+// CanTransitionTo reports whether a transition is valid within the plan
+// lifecycle. Central validation prevents states from silently regressing.
+func (s PlanStatus) CanTransitionTo(next PlanStatus) bool {
+	if s == next {
+		return false
+	}
+	switch s {
+	case PlanStatusDraft:
+		return next == PlanStatusReady || next == PlanStatusRejected || next == PlanStatusSuperseded
+	case PlanStatusReady:
+		return next == PlanStatusApproved || next == PlanStatusRejected || next == PlanStatusSuperseded
+	case PlanStatusApproved:
+		return next == PlanStatusRunning || next == PlanStatusSuperseded || next == PlanStatusCancelled
+	case PlanStatusRunning:
+		return next == PlanStatusDone || next == PlanStatusFailed ||
+			next == PlanStatusAborted || next == PlanStatusCancelled
+	}
+	return false
+}
 
 type RunStatus string
 
+// Run lifecycle:
+//
+//	pending ─► running ─► done | failed | aborted | cancelled
 const (
-	RunStatusPending RunStatus = "pending"
-	RunStatusRunning RunStatus = "running"
-	RunStatusDone    RunStatus = "done"
-	RunStatusFailed  RunStatus = "failed"
-	RunStatusAborted RunStatus = "aborted"
+	RunStatusPending   RunStatus = "pending"
+	RunStatusRunning   RunStatus = "running"
+	RunStatusDone      RunStatus = "done"
+	RunStatusFailed    RunStatus = "failed"
+	RunStatusAborted   RunStatus = "aborted"
+	RunStatusCancelled RunStatus = "cancelled"
+)
+
+// IsTerminal reports whether a run is in a final, non-transitionable state.
+func (s RunStatus) IsTerminal() bool {
+	switch s {
+	case RunStatusDone, RunStatusFailed, RunStatusAborted, RunStatusCancelled:
+		return true
+	}
+	return false
+}
+
+// RunReason is a structured, machine-checkable failure/abort/cancel reason.
+type RunReason string
+
+const (
+	RunReasonNone           RunReason = ""
+	RunReasonAdapterMissing RunReason = "adapter_missing"
+	RunReasonAdapterFailed  RunReason = "adapter_failed"
+	RunReasonTimeout        RunReason = "timeout"
+	RunReasonCancelled      RunReason = "cancelled"
+	RunReasonStaleSnapshot  RunReason = "stale_snapshot"
+	RunReasonNotApproved    RunReason = "not_approved"
+	RunReasonDigestMismatch RunReason = "digest_mismatch"
+	RunReasonInternalError  RunReason = "internal_error"
 )
 
 type StepStatus string
@@ -72,10 +147,26 @@ type Plan struct {
 	Adapter       string     `json:"adapter"`
 	RiskNotes     []string   `json:"risk_notes"`
 	TargetModules []string   `json:"target_modules,omitempty"`
+	TargetPaths   []string   `json:"target_paths,omitempty"`
 	NeedsApproval bool       `json:"needs_approval"`
 	Status        PlanStatus `json:"status"`
-	CreatedAt     time.Time  `json:"created_at"`
-	UpdatedAt     time.Time  `json:"updated_at"`
+	// Digest is the canonical SHA-256 of a stable serialization of the plan's
+	// content-bearing fields (goal, repo path, steps, adapter, targets, risks).
+	// It is computed once at plan creation and never mutated. The runner
+	// verifies ApprovedDigest == Digest at the moment of execution to detect
+	// tampering or unrelated updates between approval and run.
+	Digest string `json:"digest"`
+	// ApprovedDigest captures the Digest at the moment of approval. If the
+	// plan is later mutated (which should not happen), the runner refuses to
+	// execute because ApprovedDigest != Digest.
+	ApprovedDigest string    `json:"approved_digest,omitempty"`
+	ApprovedAt     time.Time `json:"approved_at,omitempty"`
+	// RepoHead and RepoDirty capture the git snapshot at approval so a stale
+	// working tree can be detected and the plan rejected before execution.
+	RepoHead  string    `json:"repo_head,omitempty"`
+	RepoDirty bool      `json:"repo_dirty,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 type PlanStep struct {
@@ -98,6 +189,14 @@ type Run struct {
 	StartedAt time.Time `json:"started_at"`
 	EndedAt   time.Time `json:"ended_at,omitempty"`
 	Error     string    `json:"error,omitempty"`
+	// Reason is a structured failure/abort/cancel reason. The Error field
+	// carries a human-readable message; Reason lets callers act on the class
+	// of outcome without parsing text.
+	Reason RunReason `json:"reason,omitempty"`
+	// ChangesMayExist is set to true when the run was aborted, cancelled, or
+	// timed out after the agent had already begun editing files. The operator
+	// must inspect the working tree before rerunning.
+	ChangesMayExist bool `json:"changes_may_exist,omitempty"`
 }
 
 type Event struct {
